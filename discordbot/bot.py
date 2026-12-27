@@ -38,6 +38,7 @@ class Bot:
         self._presence = None
         self.commands = {}              # name -> handler(interaction)
         self.buttons = {}               # first part of custom_id (before ":") -> handler(interaction, rest)
+        self.suggestions = {}           # command name -> handler(interaction) giving [{"name", "value"}] while someone types
         self.changed = lambda: None     # (the app's thread) after the state, the servers, channels or roles changed
 
     # ------------------------------------------------------------ starting and stopping
@@ -162,6 +163,9 @@ class Bot:
                     handler(Interaction(self, data), rest)
                 else:
                     Interaction(self, data).reply("That button doesn't do anything any more.", private=True)
+            elif kind == 4:             # someone types in a command's option: what fits
+                handler = self.suggestions.get((data.get("data") or {}).get("name", ""))
+                Interaction(self, data).suggest(handler(Interaction(self, data)) if handler is not None else [])
         except Exception as exc:        # (one bad command mustn't stop the bot)
             self._log(f"a command or button failed: {exc!r}")
 
@@ -377,6 +381,13 @@ class Interaction:
                 self._background(lambda: rest.respond_files(self.id, self.token, data, files))
             else:
                 self._background(lambda: rest.respond(self.id, self.token, 4, data))
+        self._answered = True
+
+    def suggest(self, choices):
+        """(While someone types an option.) At most 25 of [{"name", "value"}]."""
+        rest = self.bot.rest
+        data = {"choices": list(choices)[:25]}
+        self._background(lambda: rest.respond(self.id, self.token, 8, data))
         self._answered = True
 
     @property

@@ -65,6 +65,10 @@ class LocalLink:
     def skip(self):
         self.api.next_song()
 
+    def sounds(self):
+        """Sound effects' sounds (its "player": sounds(), problem(), play()), or None while that plugin is off."""
+        return self.api.shared("soundeffects", "player")
+
     def request(self):
         """Twitch's /request (1.15.0 or newer): ask(text, user_id, name, limits, answer), or None."""
         return self.twitch("discord_request")

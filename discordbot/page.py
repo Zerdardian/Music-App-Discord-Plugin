@@ -382,7 +382,7 @@ class CommandsPage:
             ttk.Checkbutton(table, variable=var, takefocus=0, command=lambda k=name: self._keep(k)).grid(row=n, column=0, sticky="w")
             ttk.Label(table, text="/" + name).grid(row=n, column=1, sticky="w", padx=(0, 10), pady=2)
             ttk.Label(table, text=about, style="Muted.TLabel", wraplength=250).grid(row=n, column=2, sticky="w", padx=(0, 10))
-            who = RoleBox(table, NOBODY if name == "skip" else EVERYONE, 18, lambda k=name: self._keep(k))
+            who = RoleBox(table, NOBODY if name == "skip" else "(Twitch's Mods)" if name == "sounds" else EVERYONE, 18, lambda k=name: self._keep(k))
             who.box.grid(row=n, column=3, sticky="w", pady=2)
             self.rows[name] = (var, who)
         row = ttk.Frame(page)

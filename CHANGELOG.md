@@ -25,5 +25,7 @@ What's new in the Discord bot plugin for Music Player, newest first.
   “Pick your pings”. It starts empty: you add each button (an emoji, its text and a role). Only roles under the bot's own role
   can be given, so never mod or admin. Post it, and later Update it in place. When roles are missing from the list it says why:
   the bot's own role is below them (drag it higher in Server Settings › Roles), or it may not give roles yet (Manage Roles).
+- /sounds for mods: play a sound of Sound effects from Discord. Discord suggests the sounds while you type (sounds that are
+  turned off are never in it, and never play). Locked to Twitch's Mods role, or another role you pick; owner and admins always.
 - An emoji picker for each role button: your server's own emojis (with their pictures; moving ones too), everyday emojis in
   groups, a search, or paste any other one.

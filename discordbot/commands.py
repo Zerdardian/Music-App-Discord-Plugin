@@ -1,4 +1,4 @@
-"""The slash commands in your server: /song, /queue, /request, /schedule, /goals, /commands, /uptime and /skip, and your own
+"""The slash commands in your server: /song, /queue, /request, /schedule, /goals, /commands, /uptime, /skip and /sounds, and your own
 commands of Stream helper that have “Also on Discord”. Slash commands need no reading of your channels: Discord sends each use.
 
 They're put on your server (not on all of Discord: so they're there at once) when the bot connects, and again whenever the list
@@ -21,7 +21,8 @@ BUILT_IN = [("song", "The song that plays now, with its cover and the next one",
             ("goals", "Where the goals are now", True),
             ("commands", "A link to the list of commands", True),
             ("uptime", "Live or not, and for how long", True),
-            ("skip", "Skip the song (only for the role you pick)", False)]
+            ("skip", "Skip the song (only for the role you pick)", False),
+            ("sounds", "Play a sound effect (for mods)", True)]
 NAMES = [name for name, _, _ in BUILT_IN]
 MOST = 100                      # slash commands on one server (Discord's limit)
 LOOK = 5                        # seconds between looking whether the list on Discord is still right
@@ -82,6 +83,9 @@ class Commands:
             one = {"name": name, "type": 1, "description": about, "dm_permission": False}
             if name == "request":
                 one["options"] = [{"type": 3, "name": "song", "description": "The title, the artist or both", "required": True, "max_length": 200}]
+            elif name == "sounds":
+                one["options"] = [{"type": 3, "name": "sound", "description": "Start typing its name", "required": True, "autocomplete": True,
+                                   "max_length": 100}]
             out.append(one)
         self.mine = {}
         for item in self.helper_commands():
@@ -121,6 +125,9 @@ class Commands:
         wanted = self.wanted()
         bot.commands.clear()
         bot.commands.update({one["name"]: (lambda asked, name=one["name"]: self.use(asked, name)) for one in wanted})
+        bot.suggestions.clear()
+        if any(one["name"] == "sounds" for one in wanted):
+            bot.suggestions["sounds"] = self._sound_choices
         key = json.dumps([plugin.guild, bot.application, wanted], sort_keys=True)
         if key == self._sent:
             return
@@ -151,10 +158,21 @@ class Commands:
         if name in self.mine:
             self._theirs(asked, name)
             return
-        if not self._may(asked, self.chosen(name)["role"]):
+        role = self.role_of(name)
+        if name == "sounds" and not role and not asked.boss:
+            asked.reply("/sounds is for mods: choose Twitch's Mods role first (Settings › Discord bot › Commands).", private=True)
+            return
+        if not self._may(asked, role):
             asked.reply("You don't have the role for this command.", private=True)
             return
         getattr(self, "_" + name)(asked)
+
+    def role_of(self, name):
+        """The role a command needs ("" for everyone). /sounds: Twitch's Mods role unless you picked another."""
+        role = self.chosen(name)["role"]
+        if name == "sounds" and not role:
+            role = self.settings["twitch_roles"].get("mods", "")
+        return role
 
     @property
     def private(self):
@@ -304,3 +322,50 @@ class Commands:
         elif not asked.answered:
             asked.wait(private=self.private)      # (it says something later: after a wait, or once Twitch answered)
             self.plugin.api.after(8000, lambda: None if asked.answered else asked.reply("✓"))
+
+    # ------------------------------------------------------------ /sounds (for mods)
+    def usable_sounds(self):
+        """[{"id", "name", "group"}] of Sound effects' sounds that aren't turned off, or None without that plugin."""
+        player = self.plugin.link.sounds()
+        if player is None:
+            return None
+        out = []
+        for sound in player.sounds():
+            try:
+                problem = player.problem("sound:" + sound["id"])
+            except Exception:
+                problem = ""
+            if problem not in ("the sound is turned off", "the sound is gone"):
+                out.append(sound)
+        return out
+
+    def _sound_choices(self, asked):
+        role = self.role_of("sounds")
+        if not asked.boss and (not role or role not in asked.roles):
+            return []
+        typed = str(asked.options.get("sound") or "").strip().casefold()
+        found = [s for s in self.usable_sounds() or [] if typed in s["name"].casefold() or typed in (s.get("group") or "").casefold()]
+        found.sort(key=lambda s: (not s["name"].casefold().startswith(typed), s["name"].casefold()))
+        return [{"name": (s["name"] + (f" · {s['group']}" if s.get("group") else ""))[:100], "value": s["id"][:100]} for s in found[:25]]
+
+    def _sounds(self, asked):
+        player, sounds = self.plugin.link.sounds(), self.usable_sounds()
+        if player is None or sounds is None:
+            asked.reply("/sounds needs the Sound effects plugin, turned on.", private=True)
+            return
+        typed = str(asked.options.get("sound") or "").strip()
+        sound = next((s for s in sounds if s["id"] == typed), None) or next((s for s in sounds if s["name"].casefold() == typed.casefold()), None)
+        if sound is None:
+            off = next((s for s in player.sounds() if s["id"] == typed or s["name"].casefold() == typed.casefold()), None)
+            asked.reply(f"“{off['name']}” is turned off." if off else f"There's no sound called “{typed}”: pick one from the list.",
+                        private=True)
+            return
+        problem = player.problem("sound:" + sound["id"])
+        if problem:
+            asked.reply(f"“{sound['name']}” can't play now: {problem}.", private=True)
+            return
+        played = player.play("sound:" + sound["id"], who=asked.name)
+        if played:
+            asked.reply(f"🔊 {played} (by {asked.name}, from Discord)", private=self.private)
+        else:
+            asked.reply(f"“{sound['name']}” didn't play.", private=True)
