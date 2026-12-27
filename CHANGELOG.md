@@ -35,3 +35,4 @@ What's new in the Discord bot plugin for Music Player, newest first.
   permission, it says so.
 - With Stream helper (1.19.0) on, its Discord pages are here: Live on Discord, Patch notes, Command list and Moderator log come
   after Messages. They're still Stream helper's settings; turn the bot off and they're back in Stream helper.
+- Messages: a button “Webhooks…” opens Stream helper's Settings › Webhooks, where all the webhooks are (the bot's backup).

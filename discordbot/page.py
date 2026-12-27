@@ -333,6 +333,8 @@ class MessagesPage:
         row.pack(fill="x", pady=(10, 0))
         self.same = ttk.Button(row, text="Use the channels of my webhooks", takefocus=0, command=self._same)
         self.same.pack(side="left")
+        self.hooks = ttk.Button(row, text="Webhooks…", takefocus=0, command=self._webhooks)   # (225: Stream helper's Settings › Webhooks)
+        self.hooks.pack(side="left", padx=(6, 0))
         self.same_told = ttk.Label(row, style="Muted.TLabel", wraplength=WIDTH - 230, justify="left")
         self.same_told.pack(side="left", padx=10)
 
@@ -352,6 +354,11 @@ class MessagesPage:
             self.ticks[key] = tk.BooleanVar(pages.win, live[key])
             ttk.Checkbutton(page, text=text, variable=self.ticks[key], takefocus=0, command=self._keep_live).pack(anchor="w", pady=(4, 0))
         note(page, "After the stream: “Watch on Twitch” and “Songs of this stream” as buttons. With the webhook, the live message works as before.", 4)
+
+    def _webhooks(self):
+        opener = self.plugin.api.shared("streamhelper", "open_webhooks")
+        if opener is not None:
+            opener()
 
     def refresh(self):
         plugin, bot = self.plugin, self.plugin.bot
