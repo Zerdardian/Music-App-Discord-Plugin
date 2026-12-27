@@ -36,3 +36,7 @@ What's new in the Discord bot plugin for Music Player, newest first.
 - With Stream helper (1.19.0) on, its Discord pages are here: Live on Discord, Patch notes, Command list and Moderator log come
   after Messages. They're still Stream helper's settings; turn the bot off and they're back in Stream helper.
 - Messages: a button “Webhooks…” opens Stream helper's Settings › Webhooks, where all the webhooks are (the bot's backup).
+- /request: the other songs that fit are buttons under the answer (up to 4, with their game or album), plus “✕ Take it out”.
+  A button swaps the song in its own place in Up next, with the rules of !sr; the message changes into “Changed in Up next”. When
+  Twitch would ask which one, numbered buttons and Cancel come first and nothing is added yet. Only the one who asked can press
+  them, and they stop after 3 minutes. The Twitch text “!sr 2 for …” isn't shown on Discord any more.

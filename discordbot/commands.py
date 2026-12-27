@@ -9,7 +9,9 @@ Settings: "commands" {name: {"on", "role"}}, "only_in" (a channel, or "" for all
 (what Twitch's Subs and Mods are on Discord, for your own commands), "actions_role" (may start sounds, alerts and OBS).
 """
 
+import itertools
 import json
+import threading
 import time
 
 from .rest import DiscordError
@@ -27,6 +29,7 @@ NAMES = [name for name, _, _ in BUILT_IN]
 MOST = 100                      # slash commands on one server (Discord's limit)
 LOOK = 5                        # seconds between looking whether the list on Discord is still right
 AGAIN = 60                      # seconds before trying again when Discord said no
+PICK_FOR = 180                  # seconds the buttons under /request work (as choosing by number on Twitch)
 LIMIT = {"role": "", "most": 1, "wait": 10, "longest": 6}
 BLURPLE, GREEN, PURPLE = 0x5865F2, 0x23A55A, 0x9B7FE0
 GOAL_ICONS = {"follows": "❤", "subs": "★", "bits": "💎"}
@@ -64,6 +67,8 @@ class Commands:
         self._next = 0.0                # when to look again (time.monotonic())
         self.problem = ""
         self.mine = {}                  # Discord name -> id of a Stream helper command
+        self.picks = {}                 # id -> what the buttons under an answer to /request are about
+        self._pick_ids = itertools.count(1)
 
     @property
     def settings(self):
@@ -220,32 +225,149 @@ class Commands:
             return
         text = str(asked.options.get("song") or "").strip()
         asked.wait(private=self.private)
+        limits = self.limits(asked)
 
         def answer(said, ok, request):
-            if not ok or request is None:
-                asked.reply(said or "That didn't work.")
-                return
-            waiting = link.up_next()
-            place = waiting.index(request["path"]) + 1 if request["path"] in waiting else 0
-            now, before = link.song(), 0.0
-            if now is not None and now.get("length"):
-                before += max(0, now["length"] - (now.get("position") or 0))
-            songs = {song["path"]: song for song in link.coming(max(place, 1))}
-            before += sum((songs.get(path) or {}).get("length") or 0 for path in waiting[:max(place - 1, 0)])
-            lines = [f"**{named(request)}**"]
-            if place:
-                lines.append(f"Place {place}" + (f" · in about {max(1, round(before / 60))} min" if before else ""))
-            lines.append(f"asked by {asked.name} (Discord)")
-            card = {"title": "🎵 Added to Up next", "description": "\n".join(lines), "color": GREEN}
-            cover = link.cover(request["path"])
-            if cover:
-                card["thumbnail"] = {"url": "attachment://cover.png"}
-            asked.reply(embeds=[card], files=[("cover.png", cover)] if cover else ())
+            try:
+                choices = link.choices(asked.user_id)
+                if not ok or request is None:
+                    if said == "Which one?" and choices and not choices["added"]:
+                        pid = self._remember(asked, choices, limits)
+                        asked.reply("**Which one?**", components=self._buttons(pid, choices["songs"], None))
+                    else:
+                        asked.reply(said or "That didn't work.")
+                    return
+                card, files = self._card(request, "🎵 Added to Up next", f"asked by {asked.name} (Discord)")
+                parts = ()
+                if choices and choices["added"] == request["path"] and len(choices["songs"]) > 1:
+                    pid = self._remember(asked, choices, limits)
+                    parts = self._buttons(pid, choices["songs"], request["path"])
+                asked.reply(embeds=[card], files=files, components=parts)
+            except Exception as exc:
+                self.plugin.api.log(f"Discord bot: /request: {exc!r}")
+                asked.reply("That didn't work.")
         try:
-            ask(text, asked.user_id, f"{asked.name} (Discord)", self.limits(asked), answer)
+            ask(text, asked.user_id, f"{asked.name} (Discord)", limits, answer)
         except Exception as exc:
             self.plugin.api.log(f"Discord bot: /request: {exc!r}")
             asked.reply("That didn't work.")
+
+    def _card(self, request, title, who):
+        """The card about a request in Up next: (embed, files)."""
+        link = self.plugin.link
+        waiting = link.up_next()
+        place = waiting.index(request["path"]) + 1 if request["path"] in waiting else 0
+        now, before = link.song(), 0.0
+        if now is not None and now.get("length"):
+            before += max(0, now["length"] - (now.get("position") or 0))
+        songs = {song["path"]: song for song in link.coming(max(place, 1))}
+        before += sum((songs.get(path) or {}).get("length") or 0 for path in waiting[:max(place - 1, 0)])
+        lines = [f"**{named(request)}**"]
+        if place:
+            lines.append(f"Place {place}" + (f" · in about {max(1, round(before / 60))} min" if before else ""))
+        lines.append(who)
+        card = {"title": title, "description": "\n".join(lines), "color": GREEN}
+        cover = link.cover(request["path"])
+        if cover:
+            card["thumbnail"] = {"url": "attachment://cover.png"}
+        return card, ([("cover.png", cover)] if cover else [])
+
+    # ------------------------------------------------------------ /request: the other songs as buttons (226)
+    def _remember(self, asked, choices, limits):
+        """Keep what these buttons are about; they stop after the time Twitch gives to choose (3 minutes)."""
+        pid = format(next(self._pick_ids), "x")
+        self.picks[pid] = {"user": asked.user_id, "name": asked.name, "token": asked.token, "limits": limits, "done": False,
+                           "added": choices["added"], "songs": {s["number"]: s for s in choices["songs"]}}
+        timer = threading.Timer(max(1.0, min(PICK_FOR, choices.get("left", PICK_FOR))), self._expire, (pid,))
+        timer.daemon = True
+        timer.start()
+        return pid
+
+    @staticmethod
+    def _buttons(pid, songs, added):
+        """One row: up to 4 other songs and “✕ Take it out”, or (nothing added yet) numbered songs and Cancel."""
+        def label(song, number=None):
+            text = f"{song['title']} · {song['album']}" if song.get("album") else named(song)
+            text = (f"{number} · " if number else "") + text
+            return text if len(text) <= 80 else text[:79].rstrip() + "…"
+        if added:
+            row = [{"type": 2, "style": 2, "label": label(s), "custom_id": f"pick:{pid}:{s['number']}"}
+                   for s in songs if s["path"] != added][:4]
+            row.append({"type": 2, "style": 2, "label": "✕ Take it out", "custom_id": f"pick:{pid}:out"})
+        else:
+            row = [{"type": 2, "style": 1, "label": label(s, s["number"]), "custom_id": f"pick:{pid}:{s['number']}"} for s in songs[:4]]
+            row.append({"type": 2, "style": 2, "label": "Cancel", "custom_id": f"pick:{pid}:cancel"})
+        return [{"type": 1, "components": row}]
+
+    def _expire(self, pid):
+        pick = self.picks.pop(pid, None)
+        bot = self.plugin.bot
+        if pick is None or pick["done"] or bot is None:
+            return
+        pick["done"] = True
+        try:
+            bot.rest.follow_up(bot.application, pick["token"], {"components": []})
+        except Exception as exc:
+            self.plugin.api.log(f"Discord bot: taking the /request buttons away: {exc!r}")
+
+    def picked(self, asked, rest):
+        """A button under the answer to /request."""
+        pid, _, what = rest.partition(":")
+        pick = self.picks.get(pid)
+        if pick is None or pick["done"]:
+            asked.reply("Too late: choosing is over. Use /request again.", private=True)
+            return
+        if asked.user_id != pick["user"]:
+            asked.reply(f"Only {pick['name']} can choose here. Use /request for a song of your own.", private=True)
+            return
+        link = self.plugin.link
+        if what == "cancel":
+            pick["done"] = True
+            self.picks.pop(pid, None)
+            asked.update({"content": "No song chosen.", "components": []})
+            return
+        if what == "out":
+            said, ok = link.take_back(pick["user"], pick["added"] or "")
+            if not ok:
+                asked.whisper(said or "That didn't work.")
+                return
+            pick["done"] = True
+            self.picks.pop(pid, None)
+            old = next((s for s in pick["songs"].values() if s["path"] == pick["added"]), None)
+            card = {"title": "↩ Taken out", "description": (f"~~{named(old)}~~\n" if old else "") + f"asked by {pick['name']} (Discord)",
+                    "color": 0x80848E}
+            asked.update({"embeds": [card], "components": [], "attachments": []})
+            return
+        try:
+            number = int(what)
+        except ValueError:
+            asked.whisper("That button doesn't do anything any more.")
+            return
+        ask = link.request()
+        if ask is None or number not in pick["songs"]:
+            asked.whisper("Song requests need the Twitch plugin (1.15.0 or newer), turned on.")
+            return
+        asked.hold()
+        before = next((s for s in pick["songs"].values() if s["path"] == pick["added"]), None)
+
+        def answer(said, ok, request):
+            try:
+                if not ok or request is None:
+                    asked.whisper(said or "That didn't work.")
+                    return
+                pick["done"] = True
+                self.picks.pop(pid, None)
+                who = f"asked by {pick['name']} (Discord)" + (f" · was {named(before)}" if before else "")
+                card, files = self._card(request, "🎵 Changed in Up next" if before else "🎵 Added to Up next", who)
+                asked.change({"content": "", "embeds": [card], "components": []}, files)
+            except Exception as exc:
+                self.plugin.api.log(f"Discord bot: /request button: {exc!r}")
+                asked.whisper("That didn't work.")
+        try:
+            ask(str(number), pick["user"], f"{pick['name']} (Discord)", pick["limits"], answer)
+        except Exception as exc:
+            self.plugin.api.log(f"Discord bot: /request button: {exc!r}")
+            asked.whisper("That didn't work.")
 
     def _schedule(self, asked):
         helper = self.plugin.link.helper()

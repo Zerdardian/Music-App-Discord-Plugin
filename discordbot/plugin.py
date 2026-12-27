@@ -93,7 +93,8 @@ class Plugin:
             return
         bot = Bot(self.token, self.api.log)
         bot.changed = self._changed
-        bot.buttons.update(live=self._live_button, songs=self._songs_button, role=self.role_buttons.pressed)
+        bot.buttons.update(live=self._live_button, songs=self._songs_button, role=self.role_buttons.pressed,
+                           pick=self.commands.picked)
         self.bot = bot
         bot.state = "connecting"
         self._changed()

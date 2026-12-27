@@ -76,3 +76,19 @@ class LocalLink:
     def request(self):
         """Twitch's /request (1.15.0 or newer): ask(text, user_id, name, limits, answer), or None."""
         return self.twitch("discord_request")
+
+    def choices(self, user_id):
+        """The other songs this person can choose after /request (Twitch 1.15.0 or newer), or None."""
+        get = self.twitch("discord_choices")
+        try:
+            return get(user_id) if get is not None else None
+        except Exception:
+            return None
+
+    def take_back(self, user_id, path):
+        """This /request of theirs out of Up next again: (what to say, did it work?)."""
+        take = self.twitch("discord_take_back")
+        if take is None:
+            return "Song requests need the Twitch plugin, turned on.", False
+        said, ok = take(user_id, path)
+        return str(said), ok

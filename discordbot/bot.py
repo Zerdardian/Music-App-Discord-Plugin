@@ -439,3 +439,32 @@ class Interaction:
         """“ZerdBot is thinking…”: for an answer that takes longer than 3 seconds."""
         self._waited, self.private = True, private
         self._background(lambda: self.bot.rest.respond(self.id, self.token, 5, {"flags": 64} if private else None))
+
+    # ------------------------------------------------------------ for buttons: the message the button is on
+    def update(self, data, files=()):
+        """Change the message the button is on, at once."""
+        rest = self.bot.rest
+        if files:
+            self._background(lambda: rest.ask("POST", f"/interactions/{self.id}/{self.token}/callback", {"type": 7, "data": data}, files,
+                                              auth=False))
+        else:
+            self._background(lambda: rest.respond(self.id, self.token, 7, data))
+        self._answered = True
+
+    def hold(self):
+        """(A button whose answer takes longer.) Nothing shows; change() or whisper() later."""
+        self._background(lambda: self.bot.rest.respond(self.id, self.token, 6))
+        self._answered = self._held = True
+
+    def change(self, data, files=()):
+        """After hold(): change the message the button is on."""
+        rest = self.bot.rest
+        self._background(lambda: rest.follow_up(self.bot.application, self.token, data, files))
+
+    def whisper(self, text):
+        """A message only the one who pressed sees: after hold(), or as the answer."""
+        if getattr(self, "_held", False):
+            data = self._message(text, private=True)
+            self._background(lambda: self.bot.rest.more(self.bot.application, self.token, data))
+        else:
+            self.reply(text, private=True)
