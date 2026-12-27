@@ -322,13 +322,23 @@ class MessagesPage:
             via.grid(row=n, column=1, sticky="w", padx=(0, 14), pady=2)
             channel = ttk.Combobox(table, state="readonly", width=34)
             channel.grid(row=n, column=2, sticky="w", pady=2)
+            hooked = ttk.Label(table, text="", foreground="#57f287")       # 228: "🔗 its webhook there"
+            hooked.grid(row=n, column=3, sticky="w", padx=(8, 0), pady=2)
             via.bind("<<ComboboxSelected>>", lambda e, k=kind: self._keep(k))
             channel.bind("<<ComboboxSelected>>", lambda e, k=kind: self._keep(k))
             self.rows[kind] = (via, channel)
+            self.hooked = getattr(self, "hooked", {})
+            self.hooked[kind] = hooked
+        self.own = tk.BooleanVar(pages.win, bool(self.plugin.settings.get("own_webhooks", True)))
+        ttk.Checkbutton(page, text="Post through a webhook the bot makes (recommended)", variable=self.own, takefocus=0,
+                        command=self._keep_own).pack(anchor="w", pady=(10, 0))
+        note(page, "So every message can be changed later, also when the bot is off; each kind posts with its own name and picture "
+                   "(Settings › Webhooks). Needs the right “Manage Webhooks”: without it, the bot posts as itself.", 0)
         self.fallback = tk.BooleanVar(pages.win, self.plugin.settings["fallback"])
+        self.fallback_note = None
         ttk.Checkbutton(page, text="When the bot can't send (offline, no rights), use the webhook instead", variable=self.fallback, takefocus=0,
                         command=lambda: self.plugin.change(fallback=bool(self.fallback.get()))).pack(anchor="w", pady=(10, 0))
-        note(page, "Only for messages that have a webhook.", 0)
+        note(page, "Only for messages that have a webhook (with the tick above, the bot's own webhook works for that too, once it made one).", 0)
         row = ttk.Frame(page)
         row.pack(fill="x", pady=(10, 0))
         self.same = ttk.Button(row, text="Use the channels of my webhooks", takefocus=0, command=self._same)
@@ -372,6 +382,8 @@ class MessagesPage:
             via.set(VIA[chosen["via"]])
             channel.configure(values=names)
             channel.set(next((text for cid, text in self._channels if cid == chosen["channel"]), names[0]))
+            said = self._hook_text(kind, chosen)
+            self.hooked[kind].configure(text=said, foreground="#e0b040" if said.startswith("needs") else "#57f287")
         roles = [(rid, name) for rid, name, can in (bot.roles(plugin.guild) if bot is not None and plugin.guild else []) if can]
         self._roles = roles
         self.role.configure(values=[NO_ROLE] + ["@" + name for _, name in roles])
@@ -386,6 +398,19 @@ class MessagesPage:
         messages[kind] = {"via": next(k for k, v in VIA.items() if v == via.get()),
                           "channel": self._channels[index - 1][0] if index > 0 else ""}
         self.plugin.change(messages=messages)
+
+    def _hook_text(self, kind, chosen):
+        """“🔗 its webhook there” once it made one; what's missing when it can't."""
+        plugin = self.plugin
+        if chosen["via"] != "bot" or not chosen["channel"] or not plugin.settings.get("own_webhooks", True) or plugin.bot is None:
+            return ""
+        if kind in plugin.hooks.links(chosen["channel"]):
+            return "🔗 its webhook there"
+        return "🔗 made when it first posts" if plugin.hooks.wanted(chosen["channel"]) else "needs “Manage Webhooks”"
+
+    def _keep_own(self):
+        self.plugin.change(own_webhooks=bool(self.own.get()))
+        self.refresh()
 
     def _keep_live(self):
         index = self.role.current()

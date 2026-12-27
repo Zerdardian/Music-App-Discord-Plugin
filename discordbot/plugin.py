@@ -28,7 +28,7 @@ TOKEN_FILE = "discord_bot_token.bin"
 STATUS = {"song": "Streaming while live, else Listening to the song", "live": "Only Streaming, while live", "off": "Nothing"}
 DEFAULTS = {"guild": "", "status": "song", "messages": {}, "fallback": True, "live": {},
             "commands": {}, "only_in": "", "private": False, "limits": [dict(LIMIT)], "twitch_roles": {"subs": "", "vips": "", "mods": ""}, "actions_role": "",
-            "role_buttons": {}, "asked": 0}
+            "role_buttons": {}, "asked": 0, "own_webhooks": True}
 POLL = 200                      # ms between handing over what came from Discord
 PRESENCE = 15                   # seconds between looking at what the status should say
 
@@ -41,6 +41,8 @@ class Plugin:
         self.link = LocalLink(api)
         self.settings = {**DEFAULTS, **api.load_settings({})}
         self.outbox = Outbox(self)
+        from .hooks import Hooks
+        self.hooks = Hooks(self)        # 228: its own webhooks
         self.commands = Commands(self)
         self.role_buttons = RoleButtons(self)
         self._file = os.path.join(api.data_dir, TOKEN_FILE)
@@ -119,6 +121,7 @@ class Plugin:
         self.bot = None
         self._token = ""
         secret.save(self._file, "", self.api.log)
+        self.hooks.forget_all()
         self.problem = ""
         self._changed()
 
@@ -146,13 +149,13 @@ class Plugin:
 
     def uses(self):
         """The channels it posts in, with what it needs there: [(channel id, bits, what)] (for bot.check)."""
-        from .bot import ATTACH, EMBED, EVERYONE, HISTORY, IN_THREADS, SEND, THREADS, VIEW
+        from .bot import ATTACH, EMBED, EVERYONE, HISTORY, HOOKS, IN_THREADS, SEND, THREADS, VIEW
         from .outbox import KINDS
         out = []
         for kind, title, _via in KINDS:
             now = self.outbox._settings(kind)
             if now["via"] == "bot" and now["channel"]:
-                bits = VIEW | SEND | EMBED | ATTACH | HISTORY
+                bits = VIEW | SEND | EMBED | ATTACH | HISTORY | (HOOKS if self.settings.get("own_webhooks", True) else 0)
                 if kind == "live" and {**LIVE, **self.settings["live"]}.get("role"):
                     bits |= EVERYONE
                 if self.bot is not None and self.bot.is_forum(now["channel"]):
@@ -171,6 +174,9 @@ class Plugin:
         if bot is None or not bot.online or not self.guild:
             return [], [], False
         missing, blocked = bot.check(self.guild, self.uses())
+        if not self.settings.get("own_webhooks", True):         # (228: only needed for its own webhooks)
+            from .bot import HOOKS
+            missing = [one for one in missing if one[0] != HOOKS]
         asked = int(self.settings.get("asked") or 0)
         if not missing and asked != ASKED:
             self.change(asked=ASKED)

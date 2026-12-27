@@ -42,8 +42,10 @@ class Rest:
         self.base = (base or API).rstrip("/")
 
     def ask(self, method, path, body=None, files=(), auth=True, query=None):
-        """The answer as a dict or list ({} for none). files: [(name, bytes)], shown in embeds as attachment://name."""
-        url = self.base + path + ("?" + urllib.parse.urlencode(query) if query else "")
+        """The answer as a dict or list ({} for none). files: [(name, bytes)], shown in embeds as attachment://name. path can be a
+        whole address too (a webhook's: then auth=False)."""
+        url = (path if path.startswith("https://") or path.startswith("http://") else self.base + path) + (
+            ("&" if "?" in path else "?") + urllib.parse.urlencode(query) if query else "")
         headers = {"User-Agent": AGENT}
         if auth:
             headers["Authorization"] = "Bot " + self._token
@@ -125,6 +127,26 @@ class Rest:
         """(its roles, its channels, this member) of a server: to look again at what the bot may do (224)."""
         return (self.ask("GET", f"/guilds/{guild}/roles"), self.ask("GET", f"/guilds/{guild}/channels"),
                 self.ask("GET", f"/guilds/{guild}/members/{user}"))
+
+    # ------------------------------------------------------------ its own webhooks (228)
+    def webhooks(self, channel):
+        return self.ask("GET", f"/channels/{channel}/webhooks")
+
+    def make_webhook(self, channel, name, avatar=""):
+        """avatar: "data:image/png;base64,…" or ""."""
+        return self.ask("POST", f"/channels/{channel}/webhooks", {"name": name, **({"avatar": avatar} if avatar else {})})
+
+    def change_webhook(self, link, name, avatar=""):
+        return self.ask("PATCH", link, {"name": name, **({"avatar": avatar} if avatar else {})}, auth=False)
+
+    def hook_send(self, link, body, files=(), thread=""):
+        return self.ask("POST", link, body, files, auth=False, query={"wait": "true", **({"thread_id": thread} if thread else {})})
+
+    def hook_edit(self, link, message, body, files=(), thread=""):
+        return self.ask("PATCH", f"{link}/messages/{message}", body, files, auth=False, query={"thread_id": thread} if thread else None)
+
+    def hook_delete(self, link, message, thread=""):
+        return self.ask("DELETE", f"{link}/messages/{message}", auth=False, query={"thread_id": thread} if thread else None)
 
     def give_role(self, guild, user, role):
         return self.ask("PUT", f"/guilds/{guild}/members/{user}/roles/{role}")

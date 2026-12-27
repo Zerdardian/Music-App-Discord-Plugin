@@ -3,6 +3,13 @@
 What's new in the Discord bot plugin for Music Player, newest first.
 
 **1.0.0** (2026-12-28)
+- The bot posts Stream helper's messages through webhooks it makes itself: one for each kind of message in each channel, with
+  that kind's name and picture (as in Stream helper's Settings › Webhooks), made the first time and used again after that. So
+  every message can be changed later: by the bot while it runs, and by Stream helper (1.19.0) when the bot is off or offline,
+  such as the live message turning into “was live” and Change… of the patch notes. Buttons keep working. The links are kept
+  encrypted, never in the settings, a backup or the log; it only ever touches webhooks it made itself. A tick on the Messages
+  page (on by default), and each row says “🔗 its webhook there”. It needs one more right, “Manage Webhooks”: without it the
+  bot posts as itself, and the page says what's missing. Messages it posted as itself can still only be changed by the bot.
 - Your own Discord bot, running in the player: make it in the Discord Developer Portal, paste its token (kept encrypted by
   Windows, never in the settings, a backup, a report or the log) and invite it with exactly the permissions it needs. It uses
   no privileged intents, so it never reads what people write in your channels. Settings › Plugins › Discord bot shows whether

@@ -4,6 +4,8 @@ your webhook, as without this plugin. Shared as "bot" (api.share), so it's gone 
 post(), edit() and remove() wait for Discord: call them in the background.
 """
 
+from .rest import DiscordError
+
 KINDS = [("live", "📣 Live on Discord", "bot"), ("patchnotes", "📝 Patch notes", "bot"), ("schedule", "📅 Schedule (weekly)", "bot"),
          ("commandlist", "📋 List of commands", "bot"), ("modlog", "🛡 Moderator log", "webhook"), ("clips", "🎬 Clips", "bot"),
          ("screenshots", "📸 Screenshots", "bot"), ("action", "⚡ Action “Post to Discord”", "bot")]
@@ -63,11 +65,44 @@ class Outbox:
             raise OSError("The Discord bot isn't online.")
         return bot
 
+    @staticmethod
+    def _as_bot(body):
+        """(A bot can't take another name or picture.)"""
+        return {key: value for key, value in body.items() if key not in ("username", "avatar_url")}
+
     def post(self, channel, body, files=(), thread_name=""):
-        return self._bot().post(channel, body, files, thread_name)
+        return self._bot().post(channel, self._as_bot(body), files, thread_name)
+
+    def post_as(self, kind, channel, body, files=(), thread_name="", look=None):
+        """228: through its own webhook for this kind of message (look: (name, PNG bytes) for it), when it may make one there; else as
+        the bot itself. Returns {"id", "channel_id"}."""
+        bot = self._bot()
+        hooks = self.plugin.hooks
+        if hooks.wanted(channel):
+            try:
+                return hooks.post(kind, channel, body, files, thread_name, look)
+            except DiscordError as exc:
+                if exc.code == 220001 or exc.status not in (403, 404):
+                    raise
+                self.plugin.api.log(f"Discord bot: its own webhook didn't work ({exc}); posted as the bot")
+        return bot.post(channel, self._as_bot(body), files, thread_name)
+
+    def hooks_of(self, channel):
+        """{kind: link} of its own webhooks where this channel is (Stream helper keeps them, to change its messages with the bot off)."""
+        return self.plugin.hooks.links(channel)
+
+    def thread_of(self, thread):
+        """The channel a thread is in (for Stream helper), or ""."""
+        where, inside = self.plugin.hooks.parent(thread)
+        return where if inside else ""
 
     def edit(self, channel, message, body, files=()):
-        self._bot().edit(channel, message, body, files)
+        """Through its webhook if it posted it that way (also when the bot is offline), else as the bot."""
+        if self.plugin.hooks.change(channel, message, body, files):
+            return
+        self._bot().edit(channel, message, self._as_bot(body), files)
 
     def remove(self, channel, message):
+        if self.plugin.hooks.change(channel, message):
+            return
         self._bot().remove(channel, message)

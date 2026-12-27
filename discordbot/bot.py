@@ -13,15 +13,16 @@ from .rest import DiscordError, Rest
 
 # Permissions (bits) it asks for when it's invited, and what they're for.
 VIEW, SEND, EMBED, ATTACH, HISTORY, EVERYONE = 1 << 10, 1 << 11, 1 << 14, 1 << 15, 1 << 16, 1 << 17
-ROLES, THREADS, IN_THREADS, ADMIN = 1 << 28, 1 << 35, 1 << 38, 1 << 3
-ASKED = VIEW | SEND | EMBED | ATTACH | HISTORY | EVERYONE | ROLES | THREADS | IN_THREADS
+ROLES, THREADS, IN_THREADS, ADMIN, HOOKS = 1 << 28, 1 << 35, 1 << 38, 1 << 3, 1 << 29
+ASKED = VIEW | SEND | EMBED | ATTACH | HISTORY | EVERYONE | ROLES | THREADS | IN_THREADS | HOOKS
 # 224: each permission with its name in Discord and what the bot needs it for (the Discord bot page shows the missing ones).
 NEEDS = [(VIEW, "View Channels", "to see your channels"), (SEND, "Send Messages", "for every message"),
          (EMBED, "Embed Links", "for the boxes of the live message and the patch notes"), (ATTACH, "Attach Files", "for pictures and clips"),
          (HISTORY, "Read Message History", "to change its own messages later"),
          (EVERYONE, "Mention @everyone, @here and All Roles", "for the ping when you go live"),
          (ROLES, "Manage Roles", "for the role buttons and “Ping me when live”"), (THREADS, "Create Public Threads", "for patch notes in a forum"),
-         (IN_THREADS, "Send Messages in Threads", "for patch notes in a forum")]
+         (IN_THREADS, "Send Messages in Threads", "for patch notes in a forum"),
+         (HOOKS, "Manage Webhooks", "to post through webhooks of its own, so its posts can be changed later (228)")]
 TEXT, CATEGORY, NEWS, FORUM, MEDIA = 0, 4, 5, 15, 16
 POSTS_IN = {TEXT, NEWS, FORUM, MEDIA}
 
@@ -350,6 +351,11 @@ class Bot:
 
     def is_forum(self, channel):
         return self.channel(self.guild_of(channel), channel).get("type") in (FORUM, MEDIA)
+
+    def parent_of(self, channel):
+        """A thread's channel (forum or text), else ""."""
+        found = self.channel(self.guild_of(channel), channel)
+        return str(found.get("parent_id") or "") if found.get("type") in (10, 11, 12) else ""
 
 
 class Interaction:
