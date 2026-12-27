@@ -7,7 +7,7 @@ post(), edit() and remove() wait for Discord: call them in the background.
 KINDS = [("live", "📣 Live on Discord", "bot"), ("patchnotes", "📝 Patch notes", "bot"), ("schedule", "📅 Schedule (weekly)", "bot"),
          ("commandlist", "📋 List of commands", "bot"), ("modlog", "🛡 Moderator log", "webhook"), ("clips", "🎬 Clips", "bot"),
          ("screenshots", "📸 Screenshots", "bot"), ("action", "⚡ Action “Post to Discord”", "bot")]
-LIVE = {"role": "", "ping_role": True, "button": True, "update": True, "song": True}
+LIVE = {"role": "", "ping_role": True, "button": True, "update": True, "song": True, "viewers": True}
 
 
 class Outbox:
@@ -37,7 +37,7 @@ class Outbox:
         return bool(self.plugin.settings["fallback"])
 
     def live_options(self):
-        """{"role": the role of “Ping me when live” or "", "ping_role": ping that role (not @everyone), "button", "update", "song"}"""
+        """{"role": the role of “Ping me when live” or "", "ping_role": ping that role (not @everyone), "button", "update", "song", "viewers"}"""
         options = {**LIVE, **self.plugin.settings["live"]}
         bot = self.plugin.bot
         if options["role"] and (bot is None or not bot.role_name(self.plugin.guild, options["role"])):

@@ -350,10 +350,12 @@ class MessagesPage:
         for key, text in (("button", "A button under the message that gives or takes that role"),
                           ("ping_role", "Ping that role instead of the mention chosen in Stream helper"),
                           ("update", "Keep it up to date while live: game, title and how long, every 5 minutes"),
-                          ("song", "… with the song that plays now")):
+                          ("song", "… with the song that plays now"),
+                          ("viewers", "… with how many watch")):
             self.ticks[key] = tk.BooleanVar(pages.win, live[key])
             ttk.Checkbutton(page, text=text, variable=self.ticks[key], takefocus=0, command=self._keep_live).pack(anchor="w", pady=(4, 0))
-        note(page, "After the stream: “Watch on Twitch” and “Songs of this stream” as buttons. With the webhook, the live message works as before.", 4)
+        note(page, "After the stream: “Watch it on Twitch” (the stream's video, when Twitch keeps it) and “Songs of this stream” as buttons. "
+                   "With the webhook, the live message works as before.", 4)
 
     def _webhooks(self):
         opener = self.plugin.api.shared("streamhelper", "open_webhooks")

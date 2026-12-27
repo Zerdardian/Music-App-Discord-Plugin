@@ -40,3 +40,5 @@ What's new in the Discord bot plugin for Music Player, newest first.
   A button swaps the song in its own place in Up next, with the rules of !sr; the message changes into “Changed in Up next”. When
   Twitch would ask which one, numbered buttons and Cancel come first and nothing is added yet. Only the one who asked can press
   them, and they stop after 3 minutes. The Twitch text “!sr 2 for …” isn't shown on Discord any more.
+- The live message: a tick “… with how many watch” (on by default), and after the stream “Watch it on Twitch” goes to the stream's
+  video when Twitch keeps it (with Stream helper 1.19.0 and Twitch 1.15.0).
