@@ -21,12 +21,14 @@ from .bot import Bot
 from .commands import LIMIT, Commands
 from .link import LocalLink
 from .outbox import LIVE, Outbox
+from .roles import RoleButtons
 from .rest import DiscordError
 
 TOKEN_FILE = "discord_bot_token.bin"
 STATUS = {"song": "Streaming while live, else Listening to the song", "live": "Only Streaming, while live", "off": "Nothing"}
 DEFAULTS = {"guild": "", "status": "song", "messages": {}, "fallback": True, "live": {},
-            "commands": {}, "only_in": "", "private": False, "limits": [dict(LIMIT)], "twitch_roles": {"subs": "", "mods": ""}, "actions_role": ""}
+            "commands": {}, "only_in": "", "private": False, "limits": [dict(LIMIT)], "twitch_roles": {"subs": "", "mods": ""}, "actions_role": "",
+            "role_buttons": {}}
 POLL = 200                      # ms between handing over what came from Discord
 PRESENCE = 15                   # seconds between looking at what the status should say
 
@@ -40,6 +42,7 @@ class Plugin:
         self.settings = {**DEFAULTS, **api.load_settings({})}
         self.outbox = Outbox(self)
         self.commands = Commands(self)
+        self.role_buttons = RoleButtons(self)
         self._file = os.path.join(api.data_dir, TOKEN_FILE)
         self._token = None
         self.bot = None
@@ -90,7 +93,7 @@ class Plugin:
             return
         bot = Bot(self.token, self.api.log)
         bot.changed = self._changed
-        bot.buttons.update(live=self._live_button, songs=self._songs_button)
+        bot.buttons.update(live=self._live_button, songs=self._songs_button, role=self.role_buttons.pressed)
         self.bot = bot
         bot.state = "connecting"
         self._changed()
@@ -183,11 +186,15 @@ class Plugin:
     def _live_button(self, asked, _rest):
         """🔔 Ping me when live: gives the role, or takes it back."""
         role = self.outbox.live_options()["role"]
-        bot = self.bot
         if not role:
             asked.reply("That button isn't set up (any more).", private=True)
             return
-        name, taking = bot.role_name(asked.guild, role), role in asked.roles
+        self.toggle_role(asked, role, "you're pinged when the stream starts")
+
+    def toggle_role(self, asked, role, what):
+        """Give the role, or take it back if they have it. what: what it's for, such as "you're pinged when the stream starts"."""
+        bot = self.bot
+        name, taking = bot.role_name(asked.guild, role) or "?", role in asked.roles
         asked.wait(private=True)
 
         def work():
@@ -197,9 +204,9 @@ class Plugin:
             if error is not None:
                 asked.reply("The bot can't give that role: in Server Settings › Roles it has to be under the bot's own role.")
             elif taking:
-                asked.reply(f"You don't have @{name} any more: no more pings when the stream starts.")
+                asked.reply(f"You don't have @{name} any more." + (" No more pings when the stream starts." if what else ""))
             else:
-                asked.reply(f"You get the role @{name}: you're pinged when the stream starts. Press again to stop.")
+                asked.reply(f"You get the role @{name}" + (f": {what}" if what else "") + ". Press again to lose it.")
         self.api.run_in_background(work, done)
 
     def _songs_button(self, asked, stream):

@@ -7,10 +7,11 @@ from tkinter import ttk
 
 from .bot import FORUM, MEDIA, TEXT, invite_link
 from .commands import BUILT_IN, LIMIT, MOST
+from .roles import MOST as MOST_BUTTONS
 from .outbox import KINDS
 from .plugin import STATUS
 
-TITLES = ["Discord bot", "Messages", "Commands"]
+TITLES = ["Discord bot", "Messages", "Commands", "Role buttons"]
 VIA = {"bot": "Bot", "webhook": "Webhook"}
 NO_ROLE = "(no button)"
 EVERYONE = "Everyone"
@@ -42,6 +43,7 @@ class Pages:
         self.parts.append(SetupPage(self, host.frames[0]))
         self.parts.append(MessagesPage(self, host.frames[1]))
         self.parts.append(CommandsPage(self, host.frames[2]))
+        self.parts.append(RolesPage(self, host.frames[3]))
         plugin.listeners.append(self.refresh)
         self.refresh()
 
@@ -526,3 +528,123 @@ class LimitsWindow:
         del self.rows[index]
         self._keep()
         self._draw()
+
+
+class RolesPage:
+    """218: one message with buttons that give or take roles. Starts empty: you add each button."""
+
+    def __init__(self, pages, page):
+        self.pages, self.plugin = pages, pages.plugin
+        self.roles = self.plugin.role_buttons
+        note(page, "One message with buttons; each gives or takes a role you pick. Only roles under the bot's own role can be given, "
+                   "so never mod or admin. A role can also be the ping of the live message (Messages).")
+        grid = ttk.Frame(page)
+        grid.pack(fill="x", pady=(10, 0))
+        now = self.roles.settings
+        ttk.Label(grid, text="Title").grid(row=0, column=0, sticky="w", pady=2)
+        self.title = ttk.Entry(grid, width=44)
+        self.title.insert(0, now["title"])
+        self.title.grid(row=0, column=1, sticky="w", padx=(14, 0), pady=2)
+        ttk.Label(grid, text="Text").grid(row=1, column=0, sticky="w", pady=2)
+        self.text = ttk.Entry(grid, width=44)
+        self.text.insert(0, now["text"])
+        self.text.grid(row=1, column=1, sticky="w", padx=(14, 0), pady=2)
+        ttk.Label(grid, text="In").grid(row=2, column=0, sticky="w", pady=2)
+        self.channel = ttk.Combobox(grid, state="readonly", width=42)
+        self.channel.grid(row=2, column=1, sticky="w", padx=(14, 0), pady=2)
+        for widget in (self.title, self.text):
+            widget.bind("<FocusOut>", lambda e: self._keep())
+        self.channel.bind("<<ComboboxSelected>>", lambda e: self._keep())
+
+        head(page, "BUTTONS")
+        self.table = ttk.Frame(page)
+        self.table.pack(fill="x")
+        self.empty = note(page, "No buttons yet: + Button adds one (an emoji, its text and a role).", 2)
+        row = ttk.Frame(page)
+        row.pack(fill="x", pady=(10, 0))
+        self.add = ttk.Button(row, text="+ Button", takefocus=0, command=self._add)
+        self.add.pack(side="left")
+        self.send = ttk.Button(row, text="Post / update", style="Accent.TButton", takefocus=0, command=self._post)
+        self.send.pack(side="left", padx=(8, 0))
+        self.told = note(page, "", 6)
+        self.rows = []
+        self._draw()
+
+    def _draw(self):
+        for child in self.table.winfo_children():
+            child.destroy()
+        self.rows = []
+        buttons = self.roles.settings["buttons"]
+        if buttons:
+            for column, text in enumerate(("Emoji", "Text", "Role", "")):
+                ttk.Label(self.table, text=text, style="Muted.TLabel").grid(row=0, column=column, sticky="w", padx=(0, 10))
+        for n, one in enumerate(buttons, 1):
+            emoji = ttk.Entry(self.table, width=5)
+            emoji.insert(0, one.get("emoji", ""))
+            emoji.grid(row=n, column=0, sticky="w", padx=(0, 10), pady=2)
+            label = ttk.Entry(self.table, width=22)
+            label.insert(0, one.get("label", ""))
+            label.grid(row=n, column=1, sticky="w", padx=(0, 10), pady=2)
+            role = RoleBox(self.table, "(choose a role)", 22, self._keep)
+            role.box.grid(row=n, column=2, sticky="w", padx=(0, 10), pady=2)
+            role.wanted = one.get("role", "")
+            ttk.Button(self.table, text="✕", width=3, takefocus=0, command=lambda i=n - 1: self._remove(i)).grid(row=n, column=3)
+            for entry in (emoji, label):
+                entry.bind("<FocusOut>", lambda e: self._keep())
+            self.rows.append((emoji, label, role))
+        if buttons:
+            self.empty.pack_forget()
+        else:
+            self.empty.pack(anchor="w", pady=(2, 0), before=self.add.master)
+        self.refresh()
+
+    def refresh(self):
+        plugin, bot = self.plugin, self.plugin.bot
+        channels = [(cid, name) for cid, name, kind, _c, why in (bot.channels(plugin.guild) if bot is not None and plugin.guild else [])
+                    if kind == TEXT and not why]
+        self._channels = channels
+        self.channel.configure(values=["# " + name for _, name in channels])
+        self.channel.set(next(("# " + name for cid, name in channels if cid == self.roles.settings["channel"]), ""))
+        roles = [(rid, name) for rid, name, can in (bot.roles(plugin.guild) if bot is not None and plugin.guild else []) if can]
+        for _emoji, _label, role in self.rows:
+            role.fill(roles, getattr(role, "wanted", "") or role.value)
+        self.add.state(["!disabled"] if len(self.rows) < MOST_BUTTONS else ["disabled"])
+        self.send.state(["!disabled"] if plugin.ready else ["disabled"])
+        posted = self.roles.settings
+        self.send.configure(text="Update the message" if posted["message"] and posted["posted_in"] == posted["channel"] else "Post the message")
+
+    def _read(self):
+        buttons = []
+        for emoji, label, role in self.rows:
+            value = role.value if role.box.current() > 0 else getattr(role, "wanted", "")
+            role.wanted = value
+            buttons.append({"emoji": emoji.get().strip()[:8], "label": " ".join(label.get().split())[:80], "role": value})
+        return buttons
+
+    def _keep(self):
+        index = self.channel.current()
+        channel = self._channels[index][0] if index >= 0 and index < len(self._channels) else self.roles.settings["channel"]
+        self.roles.change(title=" ".join(self.title.get().split())[:256], text=self.text.get().strip()[:2000], channel=channel,
+                          buttons=self._read())
+
+    def _add(self):
+        self.roles.change(buttons=self._read() + [{"emoji": "", "label": "", "role": ""}])
+        self._draw()
+
+    def _remove(self, index):
+        buttons = self._read()
+        del buttons[index]
+        self.roles.change(buttons=buttons)
+        self._draw()
+
+    def _post(self):
+        self._keep()
+        self.told.configure(text="Posting…")
+
+        def told(problem, anew):
+            try:
+                self.told.configure(text=f"Not posted: {problem}" if problem else "Posted: look in that channel." if anew else "Updated on Discord.")
+                self.refresh()
+            except tk.TclError:
+                pass
+        self.roles.post(told)

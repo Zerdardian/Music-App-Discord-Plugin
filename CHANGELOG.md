@@ -21,3 +21,6 @@ What's new in the Discord bot plugin for Music Player, newest first.
   in Up next at once, the wait between and the longest song, for everyone and for each role you add; the most generous counts.
 - Your own commands of Stream helper with “Also on Discord” as / commands (at most 100 in all). Which Discord roles are Twitch's
   Subs and Mods, and which role may start sounds, alerts and OBS from Discord.
+- Role buttons (Settings › Plugins › Discord bot › Role buttons): one message with buttons that give or take a role, such as
+  “Pick your pings”. It starts empty: you add each button (an emoji, its text and a role). Only roles under the bot's own role
+  can be given, so never mod or admin. Post it, and later Update it in place.
