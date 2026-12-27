@@ -6,6 +6,7 @@ import webbrowser
 from tkinter import ttk
 
 from .bot import FORUM, MEDIA, TEXT, invite_link
+from .emojipicker import FONT as EMOJI_FONT, EmojiPicker, as_text, custom, picture
 from .commands import BUILT_IN, LIMIT, MOST
 from .roles import MOST as MOST_BUTTONS
 from .outbox import KINDS
@@ -352,10 +353,12 @@ class RoleBox:
         self.box = ttk.Combobox(parent, state="readonly", width=width)
         self.box.bind("<<ComboboxSelected>>", lambda e: changed())
 
-    def fill(self, roles, value):
+    def fill(self, roles, value, others=None):
+        """others: {id: words} for a role that is still there but can't be chosen now (such as one above the bot)."""
         self.roles = roles
         self.box.configure(values=[self.none] + ["@" + name for _, name in roles])
-        self.box.set(next(("@" + name for rid, name in roles if rid == value), self.none if not value else "@(a removed role)"))
+        self.box.set(next(("@" + name for rid, name in roles if rid == value),
+                          self.none if not value else (others or {}).get(value) or "@(a removed role)"))
 
     @property
     def value(self):
@@ -394,11 +397,12 @@ class CommandsPage:
         self.theirs = ttk.Label(page, wraplength=WIDTH, justify="left")
         self.theirs.pack(anchor="w", pady=(4, 0))
         note(page, "Turned on in each command's editor in Stream helper (“Also on Discord”): the same answer, counter and wait. "
-                   "On Discord, Twitch's Subs and Mods are the roles below.", 4)
+                   "On Discord, Twitch's Subs, VIPs and Mods are the roles below.", 4)
         grid = ttk.Frame(page)
         grid.pack(fill="x", pady=(6, 0))
         self.boxes = {}
-        for n, (key, text, none) in enumerate((("subs", "Twitch's Subs are", "(nobody)"), ("mods", "Twitch's Mods and VIPs are", "(nobody)"),
+        for n, (key, text, none) in enumerate((("subs", "Twitch's Subs are", "(nobody)"), ("vips", "Twitch's VIPs are", "(nobody)"),
+                                               ("mods", "Twitch's Mods are", "(nobody)"),
                                                ("actions", "May start sounds, alerts and OBS", "(nobody)"))):
             ttk.Label(grid, text=text).grid(row=n, column=0, sticky="w", pady=2)
             box = RoleBox(grid, none, 26, self._keep_roles)
@@ -427,6 +431,7 @@ class CommandsPage:
             who.fill(roles, chosen["role"])
         twitch = plugin.settings["twitch_roles"]
         self.boxes["subs"].fill(roles, twitch.get("subs", ""))
+        self.boxes["vips"].fill(roles, twitch.get("vips", ""))
         self.boxes["mods"].fill(roles, twitch.get("mods", ""))
         self.boxes["actions"].fill(roles, plugin.settings["actions_role"])
         channels = [(cid, name) for cid, name, kind, _c, why in (bot.channels(plugin.guild) if bot is not None and plugin.guild else [])
@@ -450,7 +455,8 @@ class CommandsPage:
         self.plugin.change(commands=commands)
 
     def _keep_roles(self):
-        self.plugin.change(twitch_roles={"subs": self.boxes["subs"].value, "mods": self.boxes["mods"].value},
+        self.plugin.change(twitch_roles={"subs": self.boxes["subs"].value, "vips": self.boxes["vips"].value,
+                                         "mods": self.boxes["mods"].value},
                            actions_role=self.boxes["actions"].value)
 
     def _keep_only(self):
@@ -530,6 +536,43 @@ class LimitsWindow:
         self._draw()
 
 
+class EmojiButton:
+    """The emoji of a role button: shows it, and opens the emoji picker."""
+
+    def __init__(self, page, value):
+        self.page, self.value, self._photo = page, value, None
+        self.button = tk.Button(page.table, relief="flat", cursor="hand2", width=4, takefocus=0, command=self.pick,
+                                bg=page.pages.colors["PANEL"], fg=page.pages.colors["FG"], activebackground=page.pages.colors["PANEL"])
+        self.show()
+
+    def get(self):
+        return self.value
+
+    def show(self):
+        one = custom(self.value)
+        image = picture(one["id"]) if one else None
+        if image is not None:
+            from PIL import ImageTk
+            self._photo = ImageTk.PhotoImage(image)
+            self.button.configure(image=self._photo, text="", width=36)
+        elif one:
+            self.button.configure(image="", text=as_text(self.value), font=("Segoe UI", 8), width=10)
+        else:
+            self.button.configure(image="", text=self.value or "☺ ▾", font=EMOJI_FONT if self.value else ("Segoe UI", 9), width=4)
+
+    def pick(self):
+        plugin = self.page.plugin
+        server = plugin.bot.emojis(plugin.guild) if plugin.bot is not None and plugin.guild else []
+        self.picker = EmojiPicker(self.button, self.page.pages.colors, server, self.value, self.chosen)
+
+    def chosen(self, value):
+        self.value = value
+        self.show()
+        self.page._keep()
+        if custom(value) and picture(custom(value)["id"]) is None:
+            self.button.after(1500, self.show)     # (its picture may still be on its way)
+
+
 class RolesPage:
     """218: one message with buttons that give or take roles. Starts empty: you add each button."""
 
@@ -538,6 +581,8 @@ class RolesPage:
         self.roles = self.plugin.role_buttons
         note(page, "One message with buttons; each gives or takes a role you pick. Only roles under the bot's own role can be given, "
                    "so never mod or admin. A role can also be the ping of the live message (Messages).")
+        self.why = ttk.Label(page, style="Accent.TLabel", wraplength=WIDTH, justify="left")
+        self.why.pack(anchor="w", pady=(6, 0))
         grid = ttk.Frame(page)
         grid.pack(fill="x", pady=(10, 0))
         now = self.roles.settings
@@ -579,9 +624,8 @@ class RolesPage:
             for column, text in enumerate(("Emoji", "Text", "Role", "")):
                 ttk.Label(self.table, text=text, style="Muted.TLabel").grid(row=0, column=column, sticky="w", padx=(0, 10))
         for n, one in enumerate(buttons, 1):
-            emoji = ttk.Entry(self.table, width=5)
-            emoji.insert(0, one.get("emoji", ""))
-            emoji.grid(row=n, column=0, sticky="w", padx=(0, 10), pady=2)
+            emoji = EmojiButton(self, one.get("emoji", ""))
+            emoji.button.grid(row=n, column=0, sticky="w", padx=(0, 10), pady=2)
             label = ttk.Entry(self.table, width=22)
             label.insert(0, one.get("label", ""))
             label.grid(row=n, column=1, sticky="w", padx=(0, 10), pady=2)
@@ -589,8 +633,7 @@ class RolesPage:
             role.box.grid(row=n, column=2, sticky="w", padx=(0, 10), pady=2)
             role.wanted = one.get("role", "")
             ttk.Button(self.table, text="✕", width=3, takefocus=0, command=lambda i=n - 1: self._remove(i)).grid(row=n, column=3)
-            for entry in (emoji, label):
-                entry.bind("<FocusOut>", lambda e: self._keep())
+            label.bind("<FocusOut>", lambda e: self._keep())
             self.rows.append((emoji, label, role))
         if buttons:
             self.empty.pack_forget()
@@ -605,20 +648,38 @@ class RolesPage:
         self._channels = channels
         self.channel.configure(values=["# " + name for _, name in channels])
         self.channel.set(next(("# " + name for cid, name in channels if cid == self.roles.settings["channel"]), ""))
-        roles = [(rid, name) for rid, name, can in (bot.roles(plugin.guild) if bot is not None and plugin.guild else []) if can]
+        every = bot.roles(plugin.guild) if bot is not None and plugin.guild else []
+        roles = [(rid, name) for rid, name, can in every if can]
+        above = {rid: f"@{name} (above the bot)" for rid, name, can in every if not can}
         for _emoji, _label, role in self.rows:
-            role.fill(roles, getattr(role, "wanted", "") or role.value)
+            role.fill(roles, getattr(role, "wanted", "") or role.value, above)
+        self.why.configure(text=self._why(bot, every))
         self.add.state(["!disabled"] if len(self.rows) < MOST_BUTTONS else ["disabled"])
         self.send.state(["!disabled"] if plugin.ready else ["disabled"])
         posted = self.roles.settings
         self.send.configure(text="Update the message" if posted["message"] and posted["posted_in"] == posted["channel"] else "Post the message")
+
+    def _why(self, bot, every):
+        """Why roles are missing from the list, in words ("" when none are)."""
+        if bot is None or not self.plugin.guild or not self.plugin.ready:
+            return ""
+        mine, may = bot.role_power(self.plugin.guild)
+        if not may:
+            return (f"⚠ The bot may not give roles yet: in Discord, Server Settings › Roles › @{mine or 'its role'}, turn on "
+                    "“Manage Roles”. Then this list fills itself.")
+        missing = [name for _rid, name, can in every if not can]
+        if not missing:
+            return ""
+        shown = ", ".join("@" + name for name in missing[:6]) + (f" and {len(missing) - 6} more" if len(missing) > 6 else "")
+        return (f"⚠ Not in the list: {shown}. They're above the bot's own role @{mine}. In Discord, Server Settings › Roles, drag "
+                f"@{mine} above the roles it should give (keep mod and admin roles above it). The list updates by itself.")
 
     def _read(self):
         buttons = []
         for emoji, label, role in self.rows:
             value = role.value if role.box.current() > 0 else getattr(role, "wanted", "")
             role.wanted = value
-            buttons.append({"emoji": emoji.get().strip()[:8], "label": " ".join(label.get().split())[:80], "role": value})
+            buttons.append({"emoji": emoji.get().strip()[:64], "label": " ".join(label.get().split())[:80], "role": value})
         return buttons
 
     def _keep(self):

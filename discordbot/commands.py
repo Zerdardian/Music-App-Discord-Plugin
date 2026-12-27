@@ -5,7 +5,7 @@ They're put on your server (not on all of Discord: so they're there at once) whe
 changes. Who may use one: everyone, or a role you pick; the owner of the server and admins always may.
 
 Settings: "commands" {name: {"on", "role"}}, "only_in" (a channel, or "" for all), "private" (answers only the one who asked),
-"limits" [{"role" ("" for everyone), "most", "wait", "longest"}] (0: no limit) for /request, "twitch_roles" {"subs", "mods"}
+"limits" [{"role" ("" for everyone), "most", "wait", "longest"}] (0: no limit) for /request, "twitch_roles" {"subs", "vips", "mods"}
 (what Twitch's Subs and Mods are on Discord, for your own commands), "actions_role" (may start sounds, alerts and OBS).
 """
 
@@ -287,7 +287,8 @@ class Commands:
             asked.reply("That command isn't there any more.", private=True)
             return
         roles = self.settings["twitch_roles"]
-        need = {"subs": [roles.get("subs"), roles.get("mods")], "vips": [roles.get("mods")], "mods": [roles.get("mods")]}.get(command["who"], [])
+        need = {"subs": [roles.get("subs"), roles.get("vips"), roles.get("mods")], "vips": [roles.get("vips"), roles.get("mods")],
+                "mods": [roles.get("mods")]}.get(command["who"], [])
         if command["who"] != "all" and not asked.boss and not {role for role in need if role} & asked.roles:
             asked.reply("You don't have the role for this command.", private=True)
             return

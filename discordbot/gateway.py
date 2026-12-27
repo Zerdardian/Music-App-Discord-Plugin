@@ -12,7 +12,7 @@ import time
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect
 
-INTENTS = 1                     # GUILDS
+INTENTS = 1 | 1 << 3            # GUILDS, GUILD_EXPRESSIONS (the server's own emojis; not a privileged one)
 FATAL = {4004: "Discord doesn't take this token: copy a new one in the Developer Portal (Bot › Reset Token).",
          4010: "Discord refused the connection (shard).", 4011: "Discord refused the connection (shard).",
          4012: "Discord refused the connection (version).", 4013: "Discord refused the connection (intents).",

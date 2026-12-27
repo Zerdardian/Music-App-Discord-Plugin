@@ -77,18 +77,23 @@ class Bot:
             if kind == "READY":
                 self.user = data.get("user") or self.user
                 self.application = str((data.get("application") or {}).get("id") or self.application)
-                self.guilds = {g["id"]: self.guilds.get(g["id"], {"name": "", "channels": {}, "roles": {}, "mine": [], "owner": ""})
+                self.guilds = {g["id"]: self.guilds.get(g["id"], {"name": "", "channels": {}, "roles": {}, "mine": [], "owner": "", "emojis": {}})
                                for g in data.get("guilds", ())}
             elif kind in ("GUILD_CREATE", "GUILD_UPDATE"):
-                old = self.guilds.get(data["id"], {"channels": {}, "roles": {}, "mine": []})
+                old = self.guilds.get(data["id"], {"channels": {}, "roles": {}, "mine": [], "emojis": {}})
                 me = next((m for m in data.get("members", ()) if (m.get("user") or {}).get("id") == self.user.get("id")), None)
                 self.guilds[data["id"]] = {
                     "name": data.get("name", ""), "owner": data.get("owner_id", ""),
                     "channels": {c["id"]: c for c in data["channels"]} if "channels" in data else old["channels"],
                     "roles": {r["id"]: r for r in data.get("roles", ())} or old["roles"],
-                    "mine": me.get("roles", []) if me is not None else old["mine"]}
+                    "mine": me.get("roles", []) if me is not None else old["mine"],
+                    "emojis": {e["id"]: e for e in data["emojis"]} if "emojis" in data else old.get("emojis", {})}
                 for thread in data.get("threads", ()):
                     self.guilds[data["id"]]["channels"].setdefault(thread["id"], thread)
+            elif kind == "GUILD_EMOJIS_UPDATE":
+                guild = self.guilds.get(data.get("guild_id"))
+                if guild is not None:
+                    guild["emojis"] = {e["id"]: e for e in data.get("emojis", ())}
             elif kind == "GUILD_DELETE":
                 if not data.get("unavailable"):
                     self.guilds.pop(data.get("id"), None)
@@ -180,6 +185,24 @@ class Bot:
                     continue
                 out.append((role["id"], role["name"], not role.get("managed") and bool(base & (ROLES | ADMIN)) and role.get("position", 0) < top))
             return out
+
+    def emojis(self, guild):
+        """[{"id", "name", "animated"}] of the server's own emojis that can be used now, by name."""
+        with self._lock:
+            g = self.guilds.get(guild)
+            found = list((g or {}).get("emojis", {}).values())
+        return [{"id": e["id"], "name": e.get("name") or "emoji", "animated": bool(e.get("animated"))}
+                for e in sorted(found, key=lambda e: (e.get("name") or "").lower()) if e.get("available", True) and e.get("id")]
+
+    def role_power(self, guild):
+        """(the name of the bot's own highest role or "", may it give roles at all?) in this server."""
+        with self._lock:
+            g = self.guilds.get(guild)
+            if g is None:
+                return "", False
+            mine = [g["roles"][r] for r in g["mine"] if r in g["roles"]]
+            top = max(mine, key=lambda r: r.get("position", 0))["name"] if mine else ""
+            return top, bool(self._base(g, guild) & (ROLES | ADMIN))
 
     def role_name(self, guild, role):
         with self._lock:

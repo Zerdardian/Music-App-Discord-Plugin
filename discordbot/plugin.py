@@ -27,7 +27,7 @@ from .rest import DiscordError
 TOKEN_FILE = "discord_bot_token.bin"
 STATUS = {"song": "Streaming while live, else Listening to the song", "live": "Only Streaming, while live", "off": "Nothing"}
 DEFAULTS = {"guild": "", "status": "song", "messages": {}, "fallback": True, "live": {},
-            "commands": {}, "only_in": "", "private": False, "limits": [dict(LIMIT)], "twitch_roles": {"subs": "", "mods": ""}, "actions_role": "",
+            "commands": {}, "only_in": "", "private": False, "limits": [dict(LIMIT)], "twitch_roles": {"subs": "", "vips": "", "mods": ""}, "actions_role": "",
             "role_buttons": {}}
 POLL = 200                      # ms between handing over what came from Discord
 PRESENCE = 15                   # seconds between looking at what the status should say

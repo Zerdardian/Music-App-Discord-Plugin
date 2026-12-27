@@ -2,10 +2,11 @@
 its text and a role the bot can give). Only the roles on its buttons can be given, and only roles under the bot's own role, so it can
 never give mod or admin.
 
-Settings "role_buttons": {"channel", "title", "text", "buttons": [{"emoji", "label", "role"}], "message" (posted: its id),
+Settings "role_buttons": {"channel", "title", "text", "buttons": [{"emoji" (itself, or <:name:id> for one of the server's own), "label", "role"}], "message" (posted: its id),
 "posted_in" (its channel)}.
 """
 
+from .emojipicker import custom
 from .rest import DiscordError
 
 MOST = 25                       # buttons on one message (5 rows of 5)
@@ -33,7 +34,7 @@ class RoleButtons:
                 rows.append({"type": 1, "components": []})
             button = {"type": 2, "style": 1 if n == 0 else 2, "label": (one.get("label") or "Role")[:80], "custom_id": "role:" + one["role"]}
             if one.get("emoji"):
-                button["emoji"] = {"name": one["emoji"]}
+                button["emoji"] = custom(one["emoji"]) or {"name": one["emoji"]}
             rows[-1]["components"].append(button)
         card = {"title": (now["title"] or STANDARD["title"])[:256], "description": (now["text"] or "")[:2000], "color": BLURPLE}
         return {"embeds": [card], "components": rows, "allowed_mentions": {"parse": []}}
