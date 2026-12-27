@@ -110,9 +110,16 @@ class Rest:
         return self.ask("POST", f"/interactions/{interaction}/{token}/callback", {"type": kind, **({"data": data} if data else {})},
                         auth=False)
 
-    def follow_up(self, application, token, data):
+    def respond_files(self, interaction, token, data, files):
+        return self.ask("POST", f"/interactions/{interaction}/{token}/callback", {"type": 4, "data": data}, files, auth=False)
+
+    def follow_up(self, application, token, data, files=()):
         """Change the answer of an interaction that waited (kind 5)."""
-        return self.ask("PATCH", f"/webhooks/{application}/{token}/messages/@original", data, auth=False)
+        return self.ask("PATCH", f"/webhooks/{application}/{token}/messages/@original", data, files, auth=False)
+
+    def more(self, application, token, data, files=()):
+        """Another message after the answer of an interaction."""
+        return self.ask("POST", f"/webhooks/{application}/{token}", data, files, auth=False)
 
     def give_role(self, guild, user, role):
         return self.ask("PUT", f"/guilds/{guild}/members/{user}/roles/{role}")
@@ -125,7 +132,10 @@ def _multipart(body, files):
     """(data, content type) of a message with files."""
     edge = uuid.uuid4().hex
     payload = dict(body)
-    target = payload["message"] if "message" in payload and isinstance(payload["message"], dict) else payload
+    inner = next((key for key in ("message", "data") if isinstance(payload.get(key), dict)), None)
+    target = payload
+    if inner is not None:                       # (a new post in a forum, or the answer to a command)
+        target = payload[inner] = dict(payload[inner])
     target["attachments"] = [{"id": n, "filename": name} for n, (name, _) in enumerate(files)]
     data = (f"--{edge}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n".encode()
             + json.dumps(payload).encode())

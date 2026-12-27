@@ -1,0 +1,305 @@
+"""The slash commands in your server: /song, /queue, /request, /schedule, /goals, /commands, /uptime and /skip, and your own
+commands of Stream helper that have “Also on Discord”. Slash commands need no reading of your channels: Discord sends each use.
+
+They're put on your server (not on all of Discord: so they're there at once) when the bot connects, and again whenever the list
+changes. Who may use one: everyone, or a role you pick; the owner of the server and admins always may.
+
+Settings: "commands" {name: {"on", "role"}}, "only_in" (a channel, or "" for all), "private" (answers only the one who asked),
+"limits" [{"role" ("" for everyone), "most", "wait", "longest"}] (0: no limit) for /request, "twitch_roles" {"subs", "mods"}
+(what Twitch's Subs and Mods are on Discord, for your own commands), "actions_role" (may start sounds, alerts and OBS).
+"""
+
+import json
+import time
+
+from .rest import DiscordError
+
+BUILT_IN = [("song", "The song that plays now, with its cover and the next one", True),
+            ("queue", "The next 5 songs", True),
+            ("request", "Request a song (the same rules as !sr)", True),
+            ("schedule", "The next streams", True),
+            ("goals", "Where the goals are now", True),
+            ("commands", "A link to the list of commands", True),
+            ("uptime", "Live or not, and for how long", True),
+            ("skip", "Skip the song (only for the role you pick)", False)]
+NAMES = [name for name, _, _ in BUILT_IN]
+MOST = 100                      # slash commands on one server (Discord's limit)
+LOOK = 5                        # seconds between looking whether the list on Discord is still right
+AGAIN = 60                      # seconds before trying again when Discord said no
+LIMIT = {"role": "", "most": 1, "wait": 10, "longest": 6}
+BLURPLE, GREEN, PURPLE = 0x5865F2, 0x23A55A, 0x9B7FE0
+GOAL_ICONS = {"follows": "❤", "subs": "★", "bits": "💎"}
+
+
+def clock(seconds):
+    seconds = max(0, int(seconds))
+    return f"{seconds // 3600}:{seconds % 3600 // 60:02}:{seconds % 60:02}" if seconds >= 3600 else f"{seconds // 60}:{seconds % 60:02}"
+
+
+def lasted(seconds):
+    minutes = max(0, int(seconds)) // 60
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+
+
+def named(song):
+    return f"{song['artist']} – {song['title']}" if song.get("artist") else song.get("title", "?")
+
+
+def generous(rows):
+    """The most generous of these limits: 0 (no limit) wins; else the most songs, the shortest wait, the longest song."""
+    if not rows:
+        return {"most": 0, "wait": 0, "longest": 0}
+    def best(key, pick):
+        values = [int(row.get(key) or 0) for row in rows]
+        return 0 if 0 in values else pick(values)
+    return {"most": best("most", max), "wait": min(int(row.get("wait") or 0) for row in rows), "longest": best("longest", max)}
+
+
+class Commands:
+    def __init__(self, plugin):
+        self.plugin = plugin
+        self._sent = None               # the list as it was put on Discord (JSON), for the server it's in
+        self._busy = False
+        self._next = 0.0                # when to look again (time.monotonic())
+        self.problem = ""
+        self.mine = {}                  # Discord name -> id of a Stream helper command
+
+    @property
+    def settings(self):
+        return self.plugin.settings
+
+    def chosen(self, name):
+        default = next((on for n, _, on in BUILT_IN if n == name), False)
+        return {"on": default, "role": "", **self.settings["commands"].get(name, {})}
+
+    # ------------------------------------------------------------ the list on Discord
+    def wanted(self):
+        """[command as Discord takes it], the built-in ones that are on and then yours, at most 100."""
+        out = []
+        for name, about, _ in BUILT_IN:
+            if not self.chosen(name)["on"]:
+                continue
+            one = {"name": name, "type": 1, "description": about, "dm_permission": False}
+            if name == "request":
+                one["options"] = [{"type": 3, "name": "song", "description": "The title, the artist or both", "required": True, "max_length": 200}]
+            out.append(one)
+        self.mine = {}
+        for item in self.helper_commands():
+            if len(out) >= MOST:
+                break
+            if item["name"] in NAMES or item["name"] in self.mine:
+                continue
+            self.mine[item["name"]] = item["id"]
+            out.append({"name": item["name"], "type": 1, "description": item["about"][:100] or item["twitch"], "dm_permission": False,
+                        "options": [{"type": 3, "name": "text", "description": "What you'd type after it on Twitch", "required": False,
+                                     "max_length": 200}]})
+        return out
+
+    def helper_commands(self):
+        helper = self.plugin.link.helper()
+        try:
+            return helper.commands() if helper is not None and hasattr(helper, "commands") else []
+        except Exception as exc:
+            self.plugin.api.log(f"Discord bot: Stream helper's commands: {exc!r}")
+            return []
+
+    def counted(self):
+        """(how many there are, how many of them are your own)"""
+        wanted = self.wanted()
+        return len(wanted), sum(1 for one in wanted if one["name"] not in NAMES)
+
+    def changed(self):
+        """(The list or the server changed: put it on Discord again soon.)"""
+        self._next = 0.0
+
+    def tick(self):
+        """(The app's thread, often.) Keep the handlers and the list on Discord as they should be."""
+        bot, plugin = self.plugin.bot, self.plugin
+        if bot is None or not bot.online or not plugin.guild or self._busy or time.monotonic() < self._next:
+            return
+        self._next = time.monotonic() + LOOK
+        wanted = self.wanted()
+        bot.commands.clear()
+        bot.commands.update({one["name"]: (lambda asked, name=one["name"]: self.use(asked, name)) for one in wanted})
+        key = json.dumps([plugin.guild, bot.application, wanted], sort_keys=True)
+        if key == self._sent:
+            return
+        self._busy = True
+        guild, application = plugin.guild, bot.application
+
+        def done(_answer, error):
+            self._busy = False
+            if error is not None:
+                self.problem = str(error) if isinstance(error, DiscordError) else "The commands couldn't be put on Discord."
+                self._next = time.monotonic() + AGAIN
+                plugin.api.log(f"Discord bot: {self.problem}")
+            else:
+                self._sent, self.problem = key, ""
+            plugin._changed()
+        plugin.api.run_in_background(lambda: bot.rest.commands(application, guild, wanted), done)
+
+    # ------------------------------------------------------------ who, where
+    def _may(self, asked, role):
+        return asked.boss or not role or role in asked.roles
+
+    def use(self, asked, name):
+        only = self.settings["only_in"]
+        if only and asked.channel != only and not asked.boss:
+            where = self.plugin.bot.channel_name(only)
+            asked.reply(f"Use the commands in #{where}." if where else "The commands can't be used here.", private=True)
+            return
+        if name in self.mine:
+            self._theirs(asked, name)
+            return
+        if not self._may(asked, self.chosen(name)["role"]):
+            asked.reply("You don't have the role for this command.", private=True)
+            return
+        getattr(self, "_" + name)(asked)
+
+    @property
+    def private(self):
+        return bool(self.settings["private"])
+
+    # ------------------------------------------------------------ the built-in ones
+    def _song(self, asked):
+        link = self.plugin.link
+        song = link.song()
+        if song is None or not song.get("playing") and not song.get("position"):
+            asked.reply("Nothing plays right now.", private=self.private)
+            return
+        lines = [f"**{named(song)}**"]
+        if song.get("length"):
+            lines.append(f"{clock(song.get('position') or 0)} / {clock(song['length'])}" + ("" if song.get("playing") else " · paused"))
+        coming = link.coming(1)
+        if coming:
+            lines.append(f"Next: {named(coming[0])}")
+        card = {"title": "▶ Now playing", "description": "\n".join(lines), "color": BLURPLE}
+        cover = link.cover(song["path"]) if song.get("path") else b""
+        if cover:
+            card["thumbnail"] = {"url": "attachment://cover.png"}
+        asked.reply(embeds=[card], private=self.private, files=[("cover.png", cover)] if cover else ())
+
+    def _queue(self, asked):
+        coming = self.plugin.link.coming(5)
+        if not coming:
+            asked.reply("Nothing is coming up.", private=self.private)
+            return
+        lines = [f"{n}. {named(song)}" + (" · in Up next" if song.get("queued") else "") for n, song in enumerate(coming, 1)]
+        asked.reply(embeds=[{"title": "⏭ Coming up", "description": "\n".join(lines)[:4000], "color": BLURPLE}], private=self.private)
+
+    def limits(self, asked):
+        """The /request limits of this person: the most generous of their roles."""
+        if asked.boss:
+            return {"most": 0, "wait": 0, "longest": 0}
+        rows = [row for row in self.settings["limits"] if not row.get("role") or row["role"] in asked.roles]
+        return generous(rows or [LIMIT])
+
+    def _request(self, asked):
+        link = self.plugin.link
+        ask = link.request()
+        if ask is None:
+            asked.reply("Song requests need the Twitch plugin (1.15.0 or newer), turned on.", private=True)
+            return
+        text = str(asked.options.get("song") or "").strip()
+        asked.wait(private=self.private)
+
+        def answer(said, ok, request):
+            if not ok or request is None:
+                asked.reply(said or "That didn't work.")
+                return
+            waiting = link.up_next()
+            place = waiting.index(request["path"]) + 1 if request["path"] in waiting else 0
+            now, before = link.song(), 0.0
+            if now is not None and now.get("length"):
+                before += max(0, now["length"] - (now.get("position") or 0))
+            songs = {song["path"]: song for song in link.coming(max(place, 1))}
+            before += sum((songs.get(path) or {}).get("length") or 0 for path in waiting[:max(place - 1, 0)])
+            lines = [f"**{named(request)}**"]
+            if place:
+                lines.append(f"Place {place}" + (f" · in about {max(1, round(before / 60))} min" if before else ""))
+            lines.append(f"asked by {asked.name} (Discord)")
+            card = {"title": "🎵 Added to Up next", "description": "\n".join(lines), "color": GREEN}
+            cover = link.cover(request["path"])
+            if cover:
+                card["thumbnail"] = {"url": "attachment://cover.png"}
+            asked.reply(embeds=[card], files=[("cover.png", cover)] if cover else ())
+        try:
+            ask(text, asked.user_id, f"{asked.name} (Discord)", self.limits(asked), answer)
+        except Exception as exc:
+            self.plugin.api.log(f"Discord bot: /request: {exc!r}")
+            asked.reply("That didn't work.")
+
+    def _schedule(self, asked):
+        helper = self.plugin.link.helper()
+        if helper is None or not hasattr(helper, "schedule"):
+            asked.reply("The schedule needs Stream helper (1.19.0 or newer).", private=True)
+            return
+        week, back = helper.schedule()
+        lines = [f"<t:{int(start)}:F> · {what}" for start, what in week]
+        if back:
+            lines.append(f"🌴 On a break; back {back}.")
+        text = "\n".join(lines) or "Nothing planned in the coming week."
+        asked.reply(embeds=[{"title": "📅 The next streams", "description": text[:4000], "color": PURPLE}], private=self.private)
+
+    def _goals(self, asked):
+        helper = self.plugin.link.helper()
+        if helper is None or not hasattr(helper, "goals"):
+            asked.reply("The goals need Stream helper (1.19.0 or newer).", private=True)
+            return
+        lines = []
+        for goal in helper.goals():
+            share = min(1.0, goal["now"] / goal["target"]) if goal["target"] else 1.0
+            bar = "▰" * round(share * 10) + "▱" * (10 - round(share * 10))
+            lines.append(f"{GOAL_ICONS.get(goal['kind'], '•')} **{goal['text'] or goal['kind']}**\n{bar} {goal['now']:,} / {goal['target']:,}")
+        asked.reply(embeds=[{"title": "🎯 Goals", "description": "\n".join(lines)[:4000] or "There are no goals right now.",
+                             "color": PURPLE}], private=self.private)
+
+    def _commands(self, asked):
+        helper = self.plugin.link.helper()
+        found = helper.command_list_link() if helper is not None and hasattr(helper, "command_list_link") else ""
+        asked.reply(f"📋 The commands: {found}" if found else "There's no list of commands on Discord yet.", private=self.private)
+
+    def _uptime(self, asked):
+        live = self.plugin.link.live()
+        if not live.get("live"):
+            asked.reply("Not live right now.", private=self.private)
+            return
+        began = live.get("began") or 0
+        text = "🔴 Live" + (f" for {lasted(time.time() - began)}" if began else "") + (f", playing {live['game']}" if live.get("game") else "")
+        asked.reply(text + (f": <{live['url']}>" if live.get("url") else "."), private=self.private)
+
+    def _skip(self, asked):
+        if not self.chosen("skip")["role"] and not asked.boss:
+            asked.reply("/skip needs a role first (Settings › Discord bot › Commands).", private=True)
+            return
+        song = self.plugin.link.song()
+        if song is None:
+            asked.reply("Nothing plays right now.", private=True)
+            return
+        self.plugin.link.skip()
+        asked.reply(f"⏭ Skipped {named(song)} ({asked.name}).", private=self.private)
+
+    # ------------------------------------------------------------ yours (Stream helper)
+    def _theirs(self, asked, name):
+        helper = self.plugin.link.helper()
+        command = next((c for c in self.helper_commands() if c["name"] == name), None)
+        if helper is None or command is None:
+            asked.reply("That command isn't there any more.", private=True)
+            return
+        roles = self.settings["twitch_roles"]
+        need = {"subs": [roles.get("subs"), roles.get("mods")], "vips": [roles.get("mods")], "mods": [roles.get("mods")]}.get(command["who"], [])
+        if command["who"] != "all" and not asked.boss and not {role for role in need if role} & asked.roles:
+            asked.reply("You don't have the role for this command.", private=True)
+            return
+        actions_role = self.settings["actions_role"]
+        actions = asked.boss or bool(actions_role) and actions_role in asked.roles
+
+        def answer(text):
+            if text.strip():
+                asked.reply(text, private=self.private)
+        problem = helper.run(command["id"], asked.name, asked.user_id, str(asked.options.get("text") or ""), actions, answer)
+        if problem:
+            asked.reply(problem, private=True)
+        elif not asked.answered:
+            asked.wait(private=self.private)      # (it says something later: after a wait, or once Twitch answered)
+            self.plugin.api.after(8000, lambda: None if asked.answered else asked.reply("✓"))

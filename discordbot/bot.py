@@ -165,8 +165,9 @@ class Bot:
         with self._lock:
             return sorted(((gid, g["name"] or gid) for gid, g in self.guilds.items()), key=lambda item: item[1].casefold())
 
-    def roles(self, guild):
-        """[(id, name, can give it?)] without @everyone and the roles of bots, highest first."""
+    def roles(self, guild, linked=False):
+        """[(id, name, can give it?)] without @everyone and the roles of bots, highest first. linked: also the roles that Discord's
+        own connections give (such as Twitch subs); the bot can never give those."""
         with self._lock:
             g = self.guilds.get(guild)
             if g is None:
@@ -175,9 +176,9 @@ class Bot:
             base = self._base(g, guild)
             out = []
             for role in sorted(g["roles"].values(), key=lambda r: -r.get("position", 0)):
-                if role["id"] == guild or (role.get("tags") or {}).get("bot_id") or role.get("managed"):
+                if role["id"] == guild or (role.get("tags") or {}).get("bot_id") or role.get("managed") and not linked:
                     continue
-                out.append((role["id"], role["name"], bool(base & (ROLES | ADMIN)) and role.get("position", 0) < top))
+                out.append((role["id"], role["name"], not role.get("managed") and bool(base & (ROLES | ADMIN)) and role.get("position", 0) < top))
             return out
 
     def role_name(self, guild, role):
@@ -298,7 +299,18 @@ class Interaction:
         self.channel = data.get("channel_id", "")
         self.options = {o["name"]: o.get("value") for o in (data.get("data") or {}).get("options", ())}
         self.custom = (data.get("data") or {}).get("custom_id", "")
-        self._waited = False
+        try:
+            self.permissions = int(member.get("permissions") or 0)
+        except ValueError:
+            self.permissions = 0
+        self._waited = self._answered = False
+        self.private = False            # (as the first answer was: the others are the same)
+
+    @property
+    def boss(self):
+        """The owner of the server, or an admin: always allowed."""
+        owner = (self.bot.guilds.get(self.guild) or {}).get("owner", "")
+        return bool(self.user_id and self.user_id == owner) or bool(self.permissions & ADMIN)
 
     def _background(self, work):
         """(One after the other: the answer of a command that waited comes after “thinking…”.)"""
@@ -325,15 +337,30 @@ class Interaction:
             data["flags"] = 64
         return data
 
-    def reply(self, text="", embeds=(), private=False, components=()):
-        data = self._message(text, embeds, private, components)
-        if self._waited:
+    def reply(self, text="", embeds=(), private=False, components=(), files=()):
+        """The answer; after the first one, another message under it (as private as the first)."""
+        rest, files = self.bot.rest, list(files)
+        if self._answered:
+            data = self._message(text, embeds, self.private, components)
+            self._background(lambda: rest.more(self.bot.application, self.token, data, files))
+        elif self._waited:
+            data = self._message(text, embeds, False, components)
             data.pop("flags", None)
-            self._background(lambda: self.bot.rest.follow_up(self.bot.application, self.token, data))
+            self._background(lambda: rest.follow_up(self.bot.application, self.token, data, files))
         else:
-            self._background(lambda: self.bot.rest.respond(self.id, self.token, 4, data))
+            self.private = private
+            data = self._message(text, embeds, private, components)
+            if files:
+                self._background(lambda: rest.respond_files(self.id, self.token, data, files))
+            else:
+                self._background(lambda: rest.respond(self.id, self.token, 4, data))
+        self._answered = True
+
+    @property
+    def answered(self):
+        return self._answered
 
     def wait(self, private=False):
         """“ZerdBot is thinking…”: for an answer that takes longer than 3 seconds."""
-        self._waited = True
+        self._waited, self.private = True, private
         self._background(lambda: self.bot.rest.respond(self.id, self.token, 5, {"flags": 64} if private else None))

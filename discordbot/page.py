@@ -5,13 +5,20 @@ import tkinter as tk
 import webbrowser
 from tkinter import ttk
 
-from .bot import FORUM, MEDIA, invite_link
+from .bot import FORUM, MEDIA, TEXT, invite_link
+from .commands import BUILT_IN, LIMIT, MOST
 from .outbox import KINDS
 from .plugin import STATUS
 
-TITLES = ["Discord bot", "Messages"]
+TITLES = ["Discord bot", "Messages", "Commands"]
 VIA = {"bot": "Bot", "webhook": "Webhook"}
 NO_ROLE = "(no button)"
+EVERYONE = "Everyone"
+NOBODY = "(nobody: only the owner and admins)"
+EVERY_CHANNEL = "(every channel)"
+MOSTS = {0: "no limit", 1: "1", 2: "2", 3: "3", 5: "5", 10: "10"}
+WAITS = {0: "none", 1: "1 min", 2: "2 min", 5: "5 min", 10: "10 min", 15: "15 min", 30: "30 min", 60: "1 hour"}
+LONGEST = {0: "no limit", 4: "4 min", 5: "5 min", 6: "6 min", 8: "8 min", 10: "10 min", 15: "15 min", 20: "20 min"}
 WIDTH = 600
 PORTAL = "https://discord.com/developers/applications"
 GREEN, ORANGE, RED = "#1db954", "#e0a030", "#ff6b6b"
@@ -34,6 +41,7 @@ class Pages:
         self.parts = []
         self.parts.append(SetupPage(self, host.frames[0]))
         self.parts.append(MessagesPage(self, host.frames[1]))
+        self.parts.append(CommandsPage(self, host.frames[2]))
         plugin.listeners.append(self.refresh)
         self.refresh()
 
@@ -326,3 +334,195 @@ class MessagesPage:
             self.same_told.configure(text=f"{used} channel{'s' if used != 1 else ''} filled in from your webhooks." if used else
                                      "Your webhooks post in channels of another server.")
         self.plugin.api.run_in_background(work, done)
+
+
+def role_choices(plugin):
+    """[(id, name)] of all roles of the server (with those of Discord's own connections, such as Twitch subs)."""
+    bot = plugin.bot
+    return [(rid, name) for rid, name, _can in (bot.roles(plugin.guild, linked=True) if bot is not None and plugin.guild else [])]
+
+
+class RoleBox:
+    """A combobox of roles: first a choice for none ("" as its value)."""
+
+    def __init__(self, parent, none, width=24, changed=lambda: None):
+        self.none, self.roles = none, []
+        self.box = ttk.Combobox(parent, state="readonly", width=width)
+        self.box.bind("<<ComboboxSelected>>", lambda e: changed())
+
+    def fill(self, roles, value):
+        self.roles = roles
+        self.box.configure(values=[self.none] + ["@" + name for _, name in roles])
+        self.box.set(next(("@" + name for rid, name in roles if rid == value), self.none if not value else "@(a removed role)"))
+
+    @property
+    def value(self):
+        index = self.box.current()
+        return self.roles[index - 1][0] if index > 0 else ""
+
+
+class CommandsPage:
+    """217: the slash commands, who may use them, where, and your own commands of Stream helper."""
+
+    def __init__(self, pages, page):
+        self.pages, self.plugin = pages, pages.plugin
+        note(page, "/ commands in your server, answered by the player while it runs. Discord shows them with a short help when people type /.")
+        table = ttk.Frame(page)
+        table.pack(fill="x", pady=(10, 0))
+        for column, text in enumerate(("", "Command", "What it does", "Who")):
+            ttk.Label(table, text=text, style="Muted.TLabel").grid(row=0, column=column, sticky="w", padx=(0, 10))
+        self.rows = {}
+        for n, (name, about, _on) in enumerate(BUILT_IN, 1):
+            var = tk.BooleanVar(pages.win, self.plugin.commands.chosen(name)["on"])
+            ttk.Checkbutton(table, variable=var, takefocus=0, command=lambda k=name: self._keep(k)).grid(row=n, column=0, sticky="w")
+            ttk.Label(table, text="/" + name).grid(row=n, column=1, sticky="w", padx=(0, 10), pady=2)
+            ttk.Label(table, text=about, style="Muted.TLabel", wraplength=250).grid(row=n, column=2, sticky="w", padx=(0, 10))
+            who = RoleBox(table, NOBODY if name == "skip" else EVERYONE, 18, lambda k=name: self._keep(k))
+            who.box.grid(row=n, column=3, sticky="w", pady=2)
+            self.rows[name] = (var, who)
+        row = ttk.Frame(page)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(row, text="/request limits…", takefocus=0, command=lambda: LimitsWindow(self.pages)).pack(side="left")
+        note(row, "Everyone may request; each role can get its own limits. Someone with more roles gets the most generous one.", 0, WIDTH - 150).pack(
+            side="left", padx=10)
+
+        head(page, "FROM YOUR TWITCH COMMANDS")
+        self.counted = ttk.Label(page, style="Muted.TLabel")
+        self.counted.pack(anchor="w")
+        self.theirs = ttk.Label(page, wraplength=WIDTH, justify="left")
+        self.theirs.pack(anchor="w", pady=(4, 0))
+        note(page, "Turned on in each command's editor in Stream helper (“Also on Discord”): the same answer, counter and wait. "
+                   "On Discord, Twitch's Subs and Mods are the roles below.", 4)
+        grid = ttk.Frame(page)
+        grid.pack(fill="x", pady=(6, 0))
+        self.boxes = {}
+        for n, (key, text, none) in enumerate((("subs", "Twitch's Subs are", "(nobody)"), ("mods", "Twitch's Mods and VIPs are", "(nobody)"),
+                                               ("actions", "May start sounds, alerts and OBS", "(nobody)"))):
+            ttk.Label(grid, text=text).grid(row=n, column=0, sticky="w", pady=2)
+            box = RoleBox(grid, none, 26, self._keep_roles)
+            box.box.grid(row=n, column=1, sticky="w", padx=(14, 0), pady=2)
+            self.boxes[key] = box
+
+        head(page, "ANSWERS")
+        self.private = tk.BooleanVar(pages.win, self.plugin.settings["private"])
+        ttk.Checkbutton(page, text="Answers only the one who asked", variable=self.private, takefocus=0,
+                        command=lambda: self.plugin.change(private=bool(self.private.get()))).pack(anchor="w")
+        note(page, "Off: everyone in the channel sees the answer.", 0)
+        row = ttk.Frame(page)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Only in").pack(side="left")
+        self.only = ttk.Combobox(row, state="readonly", width=34)
+        self.only.pack(side="left", padx=(14, 0))
+        self.only.bind("<<ComboboxSelected>>", lambda e: self._keep_only())
+        self.state = note(page, "", 8)
+
+    def refresh(self):
+        plugin, bot = self.plugin, self.plugin.bot
+        roles = role_choices(plugin)
+        for name, (var, who) in self.rows.items():
+            chosen = plugin.commands.chosen(name)
+            var.set(chosen["on"])
+            who.fill(roles, chosen["role"])
+        twitch = plugin.settings["twitch_roles"]
+        self.boxes["subs"].fill(roles, twitch.get("subs", ""))
+        self.boxes["mods"].fill(roles, twitch.get("mods", ""))
+        self.boxes["actions"].fill(roles, plugin.settings["actions_role"])
+        channels = [(cid, name) for cid, name, kind, _c, why in (bot.channels(plugin.guild) if bot is not None and plugin.guild else [])
+                    if kind == TEXT]
+        self._channels = channels
+        self.only.configure(values=[EVERY_CHANNEL] + ["# " + name for _, name in channels])
+        self.only.set(next(("# " + name for cid, name in channels if cid == plugin.settings["only_in"]), EVERY_CHANNEL))
+        mine = plugin.commands.helper_commands()
+        total, own = plugin.commands.counted()
+        self.counted.configure(text=f"{total} of {MOST} / commands used · {own} of yours")
+        self.theirs.configure(text="  ".join(f"/{c['name']} ({c['twitch']})" for c in mine) or
+                              "None yet. Tick “Also on Discord” in a command's editor in Stream helper.")
+        problem = plugin.commands.problem
+        self.state.configure(text=f"Not on Discord yet: {problem}" if problem else "" if plugin.ready else
+                             "The commands are put on Discord once the bot is connected.")
+
+    def _keep(self, name):
+        var, who = self.rows[name]
+        commands = dict(self.plugin.settings["commands"])
+        commands[name] = {"on": bool(var.get()), "role": who.value}
+        self.plugin.change(commands=commands)
+
+    def _keep_roles(self):
+        self.plugin.change(twitch_roles={"subs": self.boxes["subs"].value, "mods": self.boxes["mods"].value},
+                           actions_role=self.boxes["actions"].value)
+
+    def _keep_only(self):
+        index = self.only.current()
+        self.plugin.change(only_in=self._channels[index - 1][0] if index > 0 else "")
+
+
+class LimitsWindow:
+    """/request › Limits…: a row per role; the first is everyone."""
+
+    def __init__(self, pages):
+        self.pages, self.plugin = pages, pages.plugin
+        win = self.win = tk.Toplevel(pages.win, bg=pages.colors["BG"])
+        win.title("/request limits")
+        win.transient(pages.win)
+        frame = ttk.Frame(win, padding=16)
+        frame.pack(fill="both", expand=True)
+        self.table = ttk.Frame(frame)
+        self.table.pack(fill="x")
+        row = ttk.Frame(frame)
+        row.pack(fill="x", pady=(10, 0))
+        ttk.Button(row, text="+ Role", takefocus=0, command=self._add).pack(side="left")
+        ttk.Label(row, text="more roles: the most generous limit counts", style="Muted.TLabel").pack(side="left", padx=10)
+        ttk.Button(row, text="Close", takefocus=0, command=win.destroy).pack(side="right")
+        self.rows = [dict(r) for r in self.plugin.settings["limits"]] or [dict(LIMIT)]
+        if self.rows[0].get("role"):
+            self.rows.insert(0, dict(LIMIT))
+        self._draw()
+
+    def _draw(self):
+        for child in self.table.winfo_children():
+            child.destroy()
+        for column, text in enumerate(("Role", "In Up next at once", "Wait between", "Longest song", "")):
+            ttk.Label(self.table, text=text, style="Muted.TLabel").grid(row=0, column=column, sticky="w", padx=(0, 10))
+        roles = role_choices(self.plugin)
+        self.widgets = []
+        for n, one in enumerate(self.rows, 1):
+            if n == 1:
+                ttk.Label(self.table, text=EVERYONE).grid(row=n, column=0, sticky="w", pady=2)
+                role = None
+            else:
+                role = RoleBox(self.table, "(choose a role)", 20, self._keep)
+                role.fill(roles, one.get("role", ""))
+                role.box.grid(row=n, column=0, sticky="w", pady=2, padx=(0, 10))
+            boxes = []
+            for column, (key, values) in enumerate((("most", MOSTS), ("wait", WAITS), ("longest", LONGEST)), 1):
+                box = ttk.Combobox(self.table, state="readonly", width=10, values=list(values.values()))
+                box.set(values.get(int(one.get(key) or 0), str(one.get(key))))
+                box.grid(row=n, column=column, sticky="w", padx=(0, 10), pady=2)
+                box.bind("<<ComboboxSelected>>", lambda e: self._keep())
+                boxes.append((key, values, box))
+            if n > 1:
+                ttk.Button(self.table, text="✕", width=3, takefocus=0, command=lambda i=n - 1: self._remove(i)).grid(row=n, column=4)
+            self.widgets.append((role, boxes))
+
+    def _read(self):
+        rows = []
+        for one, (role, boxes) in zip(self.rows, self.widgets):
+            row = {"role": role.value if role is not None else ""}
+            for key, values, box in boxes:
+                row[key] = next((k for k, v in values.items() if v == box.get()), one.get(key, 0))
+            rows.append(row)
+        return rows
+
+    def _keep(self):
+        self.rows = self._read()
+        self.plugin.change(limits=[self.rows[0]] + [r for r in self.rows[1:] if r["role"]])
+
+    def _add(self):
+        self.rows = self._read() + [{"role": "", "most": 0, "wait": 0, "longest": 0}]
+        self._draw()
+
+    def _remove(self, index):
+        self.rows = self._read()
+        del self.rows[index]
+        self._keep()
+        self._draw()

@@ -18,13 +18,15 @@ import time
 
 from . import secret
 from .bot import Bot
+from .commands import LIMIT, Commands
 from .link import LocalLink
 from .outbox import LIVE, Outbox
 from .rest import DiscordError
 
 TOKEN_FILE = "discord_bot_token.bin"
 STATUS = {"song": "Streaming while live, else Listening to the song", "live": "Only Streaming, while live", "off": "Nothing"}
-DEFAULTS = {"guild": "", "status": "song", "messages": {}, "fallback": True, "live": {}}
+DEFAULTS = {"guild": "", "status": "song", "messages": {}, "fallback": True, "live": {},
+            "commands": {}, "only_in": "", "private": False, "limits": [dict(LIMIT)], "twitch_roles": {"subs": "", "mods": ""}, "actions_role": ""}
 POLL = 200                      # ms between handing over what came from Discord
 PRESENCE = 15                   # seconds between looking at what the status should say
 
@@ -37,6 +39,7 @@ class Plugin:
         self.link = LocalLink(api)
         self.settings = {**DEFAULTS, **api.load_settings({})}
         self.outbox = Outbox(self)
+        self.commands = Commands(self)
         self._file = os.path.join(api.data_dir, TOKEN_FILE)
         self._token = None
         self.bot = None
@@ -50,6 +53,8 @@ class Plugin:
     def change(self, **values):
         self.settings.update(values)
         self.api.save_settings(self.settings)
+        if {"guild", "commands"} & set(values):
+            self.commands.changed()
 
     @property
     def token(self):
@@ -148,6 +153,7 @@ class Plugin:
             return
         if self.bot is not None:
             self.bot.poll()
+            self.commands.tick()
             if self.bot.online and time.monotonic() >= self._presence_at:
                 self._presence_at = time.monotonic() + PRESENCE
                 self.bot.set_presence(self.activity())
@@ -171,6 +177,7 @@ class Plugin:
 
     def commands_changed(self):
         """(Another server, or other commands: the slash commands are put on Discord again; see commands.py.)"""
+        self.commands.changed()
 
     # ------------------------------------------------------------ buttons
     def _live_button(self, asked, _rest):

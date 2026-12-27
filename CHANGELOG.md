@@ -13,3 +13,11 @@ What's new in the Discord bot plugin for Music Player, newest first.
   in. When the bot can't send, the webhook is used instead (a tick).
 - The live message: the role of “Ping me when live” (a button on it that gives or takes that role; you choose the role, the bot
   never makes one), ping that role instead of @everyone, update it every 5 minutes while live, and the song now on it.
+- Slash commands in your server (Settings › Plugins › Discord bot › Commands), answered by the player while it runs: /song (with
+  its cover, the time and the next one), /queue, /request, /schedule (in each person's own time), /goals, /commands, /uptime and
+  /skip (off, and only for the role you pick). Each can be turned off or given a role; the owner and admins always may. Answers
+  only the one who asked, and Only in one channel, if you like.
+- /request (with Twitch 1.15.0): the same rules as !sr, marked “(Discord)” in Up next. Limits per role (/request limits…): songs
+  in Up next at once, the wait between and the longest song, for everyone and for each role you add; the most generous counts.
+- Your own commands of Stream helper with “Also on Discord” as / commands (at most 100 in all). Which Discord roles are Twitch's
+  Subs and Mods, and which role may start sounds, alerts and OBS from Discord.

@@ -60,3 +60,11 @@ class LocalLink:
             return helper.live()
         except Exception:
             return {"live": False, "game": "", "title": "", "url": "", "began": 0}
+
+    # ------------------------------------------------------------ doing
+    def skip(self):
+        self.api.next_song()
+
+    def request(self):
+        """Twitch's /request (1.15.0 or newer): ask(text, user_id, name, limits, answer), or None."""
+        return self.twitch("discord_request")
