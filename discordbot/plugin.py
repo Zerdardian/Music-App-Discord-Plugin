@@ -1,0 +1,194 @@
+"""Discord bot plugin: your own Discord bot, running inside the player on this PC.
+
+    rest.py      Discord's REST API (messages, commands, roles)
+    gateway.py   the live line to Discord (online, commands and buttons come in)
+    bot.py       the bot: what it knows of your server, and what comes in
+    link.py      the link between the bot and the player (so the same bot can later run on a server of your own)
+    outbox.py    what other plugins (Stream helper) post through the bot
+    commands.py  the slash commands (/song, /request, …) and your own commands of Stream helper
+    roles.py     the message with buttons that give roles
+    page.py      its pages in Settings
+    secret.py    the token, encrypted by Windows
+
+Everyone makes their own bot: the token is yours, kept encrypted on this PC, and only ever sent to Discord.
+"""
+
+import os
+import time
+
+from . import secret
+from .bot import Bot
+from .link import LocalLink
+from .rest import DiscordError
+
+TOKEN_FILE = "discord_bot_token.bin"
+STATUS = {"song": "Streaming while live, else Listening to the song", "live": "Only Streaming, while live", "off": "Nothing"}
+DEFAULTS = {"guild": "", "status": "song"}
+POLL = 200                      # ms between handing over what came from Discord
+PRESENCE = 15                   # seconds between looking at what the status should say
+
+_plugin = None
+
+
+class Plugin:
+    def __init__(self, api):
+        self.api = api
+        self.link = LocalLink(api)
+        self.settings = {**DEFAULTS, **api.load_settings({})}
+        self._file = os.path.join(api.data_dir, TOKEN_FILE)
+        self._token = None
+        self.bot = None
+        self.problem = ""
+        self.page = None
+        self._closed = False
+        self._presence_at = 0.0
+        self.listeners = []             # (the app's thread) called after the bot's state or what it knows changed
+
+    # ------------------------------------------------------------ settings
+    def change(self, **values):
+        self.settings.update(values)
+        self.api.save_settings(self.settings)
+
+    @property
+    def token(self):
+        if self._token is None:
+            self._token = secret.load(self._file)
+        return self._token
+
+    def set_token(self, token):
+        token = "".join((token or "").split())
+        if token.lower().startswith("bot"):
+            token = token[3:]
+        self._token = token
+        secret.save(self._file, token, self.api.log)
+        self.connect()
+
+    # ------------------------------------------------------------ the bot
+    @property
+    def guild(self):
+        """The server it works in: the chosen one, else the only (or first) one it's in."""
+        if self.bot is None:
+            return ""
+        guilds = [g for g, _ in self.bot.guild_list()]
+        chosen = self.settings["guild"]
+        return chosen if chosen in guilds else guilds[0] if guilds else ""
+
+    def connect(self):
+        if self.bot is not None:
+            self.bot.stop()
+            self.bot = None
+        self.problem = ""
+        if not self.token:
+            self._changed()
+            return
+        bot = Bot(self.token, self.api.log)
+        bot.changed = self._changed
+        self.bot = bot
+        bot.state = "connecting"
+        self._changed()
+
+        def done(_answer, error):
+            if bot is not self.bot:
+                bot.stop()
+                return
+            if error is not None:
+                self.problem = str(error) if isinstance(error, DiscordError) else "The bot couldn't start."
+                bot.state = "stopped"
+                self.api.log(f"Discord bot: {self.problem}")
+            else:
+                self._presence_at = 0
+            self._changed()
+        self.api.run_in_background(bot.start, done)
+
+    def disconnect(self):
+        """Forget the token: the bot goes offline, and everything goes through the webhooks again."""
+        if self.bot is not None:
+            self.bot.stop()
+        self.bot = None
+        self._token = ""
+        secret.save(self._file, "", self.api.log)
+        self.problem = ""
+        self._changed()
+
+    @property
+    def ready(self):
+        return self.bot is not None and self.bot.online and bool(self.guild)
+
+    def state_text(self):
+        """(colour: "ok" | "wait" | "bad" | "", text)"""
+        bot = self.bot
+        if not self.token:
+            return "", "Not set up yet: make a bot and paste its token below."
+        if bot is None or bot.state in ("connecting", "off"):
+            return "wait", "Connecting to Discord…"
+        if bot.state == "stopped":
+            return "bad", self.problem or bot.problem or "The bot stopped."
+        if bot.state == "offline":
+            return "wait", bot.problem or "The connection dropped; trying again…"
+        name = bot.user.get("global_name") or bot.user.get("username") or "the bot"
+        guilds = bot.guild_list()
+        if not guilds:
+            return "wait", f"Connected as {name}, but it isn't in a server yet: invite it (step 3)."
+        server = dict(guilds).get(self.guild, "?")
+        return "ok", f"Connected as {name} in {server} · answers while the player runs"
+
+    def _changed(self):
+        for listener in list(self.listeners):
+            try:
+                listener()
+            except Exception as exc:
+                self.api.log(f"a listener failed: {exc!r}")
+
+    # ------------------------------------------------------------ every moment
+    def tick(self):
+        if self._closed:
+            return
+        if self.bot is not None:
+            self.bot.poll()
+            if self.bot.online and time.monotonic() >= self._presence_at:
+                self._presence_at = time.monotonic() + PRESENCE
+                self.bot.set_presence(self.activity())
+        self.api.after(POLL, self.tick)
+
+    def activity(self):
+        """What the bot shows in the member list: “Streaming <game>” while you're live, else “Listening to <song>”."""
+        how = self.settings["status"]
+        if how == "off":
+            return None
+        live = self.link.live()
+        if live.get("live"):
+            return {"type": 1, "name": live.get("game") or live.get("title") or "on Twitch", "url": live.get("url") or "https://twitch.tv"}
+        if how == "live":
+            return None
+        song = self.link.song()
+        if song is None or not song.get("playing"):
+            return None
+        name = f"{song['title']} – {song['artist']}" if song.get("artist") else song.get("title", "")
+        return {"type": 2, "name": name[:120]} if name else None
+
+    def commands_changed(self):
+        """(Another server, or other commands: the slash commands are put on Discord again; see commands.py.)"""
+
+    def song_started(self, _song=None):
+        self._presence_at = 0
+
+    def close(self):
+        self._closed = True
+        if self.bot is not None:
+            self.bot.stop()
+
+
+def activate(api):
+    global _plugin
+    _plugin = Plugin(api)
+    api.add_secret(TOKEN_FILE, "Discord bot token", lambda: api.open_settings())
+    from .page import Pages, TITLES
+    api.add_settings(TITLES, lambda host: Pages(_plugin, host))
+    api.on("song_started", _plugin.song_started)
+    _plugin.connect()
+    api.after(POLL, _plugin.tick)
+
+
+def deactivate(api):
+    if _plugin is not None:
+        _plugin.close()

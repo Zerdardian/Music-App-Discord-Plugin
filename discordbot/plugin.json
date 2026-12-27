@@ -1,0 +1,10 @@
+{
+  "id": "discordbot",
+  "name": "Discord bot",
+  "version": "1.0.0",
+  "description": "Your own Discord bot, running in the player: Stream helper's messages through it, a live message that stays up to date, /song, /request and your own commands in Discord, and buttons that give roles.",
+  "repository": "https://github.com/Zerdardian/Music-App-Discord-Plugin",
+  "author": "Music Player",
+  "min_app_version": "1.28.0",
+  "requires": ["websockets"]
+}
