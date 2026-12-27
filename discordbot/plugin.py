@@ -19,11 +19,12 @@ import time
 from . import secret
 from .bot import Bot
 from .link import LocalLink
+from .outbox import LIVE, Outbox
 from .rest import DiscordError
 
 TOKEN_FILE = "discord_bot_token.bin"
 STATUS = {"song": "Streaming while live, else Listening to the song", "live": "Only Streaming, while live", "off": "Nothing"}
-DEFAULTS = {"guild": "", "status": "song"}
+DEFAULTS = {"guild": "", "status": "song", "messages": {}, "fallback": True, "live": {}}
 POLL = 200                      # ms between handing over what came from Discord
 PRESENCE = 15                   # seconds between looking at what the status should say
 
@@ -35,6 +36,7 @@ class Plugin:
         self.api = api
         self.link = LocalLink(api)
         self.settings = {**DEFAULTS, **api.load_settings({})}
+        self.outbox = Outbox(self)
         self._file = os.path.join(api.data_dir, TOKEN_FILE)
         self._token = None
         self.bot = None
@@ -83,6 +85,7 @@ class Plugin:
             return
         bot = Bot(self.token, self.api.log)
         bot.changed = self._changed
+        bot.buttons.update(live=self._live_button, songs=self._songs_button)
         self.bot = bot
         bot.state = "connecting"
         self._changed()
@@ -169,6 +172,37 @@ class Plugin:
     def commands_changed(self):
         """(Another server, or other commands: the slash commands are put on Discord again; see commands.py.)"""
 
+    # ------------------------------------------------------------ buttons
+    def _live_button(self, asked, _rest):
+        """🔔 Ping me when live: gives the role, or takes it back."""
+        role = self.outbox.live_options()["role"]
+        bot = self.bot
+        if not role:
+            asked.reply("That button isn't set up (any more).", private=True)
+            return
+        name, taking = bot.role_name(asked.guild, role), role in asked.roles
+        asked.wait(private=True)
+
+        def work():
+            (bot.rest.take_role if taking else bot.rest.give_role)(asked.guild, asked.user_id, role)
+
+        def done(_answer, error):
+            if error is not None:
+                asked.reply("The bot can't give that role: in Server Settings › Roles it has to be under the bot's own role.")
+            elif taking:
+                asked.reply(f"You don't have @{name} any more: no more pings when the stream starts.")
+            else:
+                asked.reply(f"You get the role @{name}: you're pinged when the stream starts. Press again to stop.")
+        self.api.run_in_background(work, done)
+
+    def _songs_button(self, asked, stream):
+        """Songs of this stream (under the live message after a stream)."""
+        helper = self.link.helper()
+        text = helper.stream_songs(stream) if helper is not None and hasattr(helper, "stream_songs") else ""
+        if len(text) > 1900:
+            text = text[:1900].rpartition("\n")[0] + "\n…"
+        asked.reply(text or "The songs of that stream aren't known (any more).", private=True)
+
     def song_started(self, _song=None):
         self._presence_at = 0
 
@@ -185,6 +219,7 @@ def activate(api):
     from .page import Pages, TITLES
     api.add_settings(TITLES, lambda host: Pages(_plugin, host))
     api.on("song_started", _plugin.song_started)
+    api.share("bot", _plugin.outbox)
     _plugin.connect()
     api.after(POLL, _plugin.tick)
 

@@ -5,10 +5,13 @@ import tkinter as tk
 import webbrowser
 from tkinter import ttk
 
-from .bot import invite_link
+from .bot import FORUM, MEDIA, invite_link
+from .outbox import KINDS
 from .plugin import STATUS
 
-TITLES = ["Discord bot"]
+TITLES = ["Discord bot", "Messages"]
+VIA = {"bot": "Bot", "webhook": "Webhook"}
+NO_ROLE = "(no button)"
 WIDTH = 600
 PORTAL = "https://discord.com/developers/applications"
 GREEN, ORANGE, RED = "#1db954", "#e0a030", "#ff6b6b"
@@ -30,6 +33,7 @@ class Pages:
         self.colors = plugin.api.colors()
         self.parts = []
         self.parts.append(SetupPage(self, host.frames[0]))
+        self.parts.append(MessagesPage(self, host.frames[1]))
         plugin.listeners.append(self.refresh)
         self.refresh()
 
@@ -200,3 +204,125 @@ class TestWindow:
         self.plugin.api.run_in_background(
             lambda: bot.post(channel, {"content": "👋 Hello from the Music Player! (a test of the Discord bot)", "allowed_mentions": {"parse": []}}),
             done)
+
+
+class MessagesPage:
+    """215: for each kind of message of Stream helper: through the bot (in a channel picked from a list) or its webhook. And 216: the
+    live message's button, ping and updates."""
+
+    def __init__(self, pages, page):
+        self.pages, self.plugin = pages, pages.plugin
+        self._channels = []
+        note(page, "Stream helper's messages go through the bot once it's connected, in the channel you pick here. A message without a "
+                   "channel, or set to Webhook, goes through its webhook as before; without this plugin everything does.")
+        table = ttk.Frame(page)
+        table.pack(fill="x", pady=(10, 0))
+        for column, text in enumerate(("Message", "Sent with", "Channel")):
+            ttk.Label(table, text=text, style="Muted.TLabel").grid(row=0, column=column, sticky="w", padx=(0, 14))
+        self.rows = {}
+        for n, (kind, label, _via) in enumerate(KINDS, 1):
+            ttk.Label(table, text=label).grid(row=n, column=0, sticky="w", padx=(0, 14), pady=2)
+            via = ttk.Combobox(table, state="readonly", width=9, values=list(VIA.values()))
+            via.grid(row=n, column=1, sticky="w", padx=(0, 14), pady=2)
+            channel = ttk.Combobox(table, state="readonly", width=34)
+            channel.grid(row=n, column=2, sticky="w", pady=2)
+            via.bind("<<ComboboxSelected>>", lambda e, k=kind: self._keep(k))
+            channel.bind("<<ComboboxSelected>>", lambda e, k=kind: self._keep(k))
+            self.rows[kind] = (via, channel)
+        self.fallback = tk.BooleanVar(pages.win, self.plugin.settings["fallback"])
+        ttk.Checkbutton(page, text="When the bot can't send (offline, no rights), use the webhook instead", variable=self.fallback, takefocus=0,
+                        command=lambda: self.plugin.change(fallback=bool(self.fallback.get()))).pack(anchor="w", pady=(10, 0))
+        note(page, "Only for messages that have a webhook.", 0)
+        row = ttk.Frame(page)
+        row.pack(fill="x", pady=(10, 0))
+        self.same = ttk.Button(row, text="Use the channels of my webhooks", takefocus=0, command=self._same)
+        self.same.pack(side="left")
+        self.same_told = ttk.Label(row, style="Muted.TLabel", wraplength=WIDTH - 230, justify="left")
+        self.same_told.pack(side="left", padx=10)
+
+        head(page, "THE LIVE MESSAGE")
+        live = self.plugin.outbox.live_options()
+        grid = ttk.Frame(page)
+        grid.pack(fill="x")
+        ttk.Label(grid, text="🔔 Ping me when live").grid(row=0, column=0, sticky="w")
+        self.role = ttk.Combobox(grid, state="readonly", width=30)
+        self.role.grid(row=0, column=1, sticky="w", padx=(14, 0))
+        self.role.bind("<<ComboboxSelected>>", lambda e: self._keep_live())
+        self.ticks = {}
+        for key, text in (("button", "A button under the message that gives or takes that role"),
+                          ("ping_role", "Ping that role instead of the mention chosen in Stream helper"),
+                          ("update", "Keep it up to date while live: game, title and how long, every 5 minutes"),
+                          ("song", "… with the song that plays now")):
+            self.ticks[key] = tk.BooleanVar(pages.win, live[key])
+            ttk.Checkbutton(page, text=text, variable=self.ticks[key], takefocus=0, command=self._keep_live).pack(anchor="w", pady=(4, 0))
+        note(page, "After the stream: “Watch on Twitch” and “Songs of this stream” as buttons. With the webhook, the live message works as before.", 4)
+
+    def refresh(self):
+        plugin, bot = self.plugin, self.plugin.bot
+        channels = bot.channels(plugin.guild) if bot is not None and plugin.guild else []
+        self._channels = [(cid, ("📋 " if kind in (FORUM, MEDIA) else "# ") + name + (f"  ({why})" if why else "")) for cid, name, kind, _c, why in channels]
+        names = ["(none: its webhook)"] + [text for _, text in self._channels]
+        for kind, (via, channel) in self.rows.items():
+            chosen = plugin.outbox._settings(kind)
+            via.set(VIA[chosen["via"]])
+            channel.configure(values=names)
+            channel.set(next((text for cid, text in self._channels if cid == chosen["channel"]), names[0]))
+        roles = [(rid, name) for rid, name, can in (bot.roles(plugin.guild) if bot is not None and plugin.guild else []) if can]
+        self._roles = roles
+        self.role.configure(values=[NO_ROLE] + ["@" + name for _, name in roles])
+        role = plugin.outbox.live_options()["role"]
+        self.role.set(next(("@" + name for rid, name in roles if rid == role), NO_ROLE))
+        self.same.state(["!disabled"] if plugin.ready else ["disabled"])
+
+    def _keep(self, kind):
+        via, channel = self.rows[kind]
+        index = channel.current()
+        messages = dict(self.plugin.settings["messages"])
+        messages[kind] = {"via": next(k for k, v in VIA.items() if v == via.get()),
+                          "channel": self._channels[index - 1][0] if index > 0 else ""}
+        self.plugin.change(messages=messages)
+
+    def _keep_live(self):
+        index = self.role.current()
+        live = {key: bool(var.get()) for key, var in self.ticks.items()}
+        live["role"] = self._roles[index - 1][0] if index > 0 else ""
+        self.plugin.change(live=live)
+
+    def _same(self):
+        """The channel of each webhook of Stream helper, for the same kind here."""
+        helper = self.plugin.link.helper()
+        links = helper.webhook_links() if helper is not None and hasattr(helper, "webhook_links") else {}
+        if not links:
+            self.same_told.configure(text="Stream helper 1.19.0 or newer, with webhooks, is needed for this.")
+            return
+        self.same_told.configure(text="Asking Discord…")
+
+        def work():
+            import json
+            import urllib.request
+            found = {}
+            for kind, link in links.items():
+                try:
+                    request = urllib.request.Request(link.partition("?")[0], headers={"User-Agent": "MusicPlayer/1"})
+                    with urllib.request.urlopen(request, timeout=10) as answer:
+                        found[kind] = str(json.loads(answer.read(100_000)).get("channel_id") or "")
+                except (OSError, ValueError):
+                    pass
+            return found
+
+        def done(found, error):
+            if error is not None or not found:
+                self.same_told.configure(text="Discord didn't say where your webhooks post.")
+                return
+            known = {cid for cid, _ in self._channels}
+            messages = dict(self.plugin.settings["messages"])
+            used = 0
+            for kind, channel in found.items():
+                if channel in known:
+                    messages[kind] = {**self.plugin.outbox._settings(kind), "channel": channel}
+                    used += 1
+            self.plugin.change(messages=messages)
+            self.refresh()
+            self.same_told.configure(text=f"{used} channel{'s' if used != 1 else ''} filled in from your webhooks." if used else
+                                     "Your webhooks post in channels of another server.")
+        self.plugin.api.run_in_background(work, done)
