@@ -14,6 +14,10 @@ class LocalLink:
         """What Stream helper (1.19.0 or newer) gives the bot, or None."""
         return self.api.shared("streamhelper", "for_discord")
 
+    def helper_pages(self):
+        """Stream helper's Discord pages that it lends to the bot (1.20.0 or newer), or None."""
+        return self.api.shared("streamhelper", "discord_pages")
+
     def twitch(self, name):
         return self.api.shared("twitch", name)
 

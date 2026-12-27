@@ -15,6 +15,13 @@ from .rest import DiscordError, Rest
 VIEW, SEND, EMBED, ATTACH, HISTORY, EVERYONE = 1 << 10, 1 << 11, 1 << 14, 1 << 15, 1 << 16, 1 << 17
 ROLES, THREADS, IN_THREADS, ADMIN = 1 << 28, 1 << 35, 1 << 38, 1 << 3
 ASKED = VIEW | SEND | EMBED | ATTACH | HISTORY | EVERYONE | ROLES | THREADS | IN_THREADS
+# 224: each permission with its name in Discord and what the bot needs it for (the Discord bot page shows the missing ones).
+NEEDS = [(VIEW, "View Channels", "to see your channels"), (SEND, "Send Messages", "for every message"),
+         (EMBED, "Embed Links", "for the boxes of the live message and the patch notes"), (ATTACH, "Attach Files", "for pictures and clips"),
+         (HISTORY, "Read Message History", "to change its own messages later"),
+         (EVERYONE, "Mention @everyone, @here and All Roles", "for the ping when you go live"),
+         (ROLES, "Manage Roles", "for the role buttons and “Ping me when live”"), (THREADS, "Create Public Threads", "for patch notes in a forum"),
+         (IN_THREADS, "Send Messages in Threads", "for patch notes in a forum")]
 TEXT, CATEGORY, NEWS, FORUM, MEDIA = 0, 4, 5, 15, 16
 POSTS_IN = {TEXT, NEWS, FORUM, MEDIA}
 
@@ -248,6 +255,40 @@ class Bot:
     def guild_of(self, channel):
         with self._lock:
             return next((gid for gid, g in self.guilds.items() if channel in g["channels"]), "")
+
+    def check(self, guild, uses=()):
+        """224: what it may not do. (missing in the whole server: [(bit, name, what for)], blocked by a channel's own settings:
+        [(channel name, bit, name, what for, what uses it)]). uses: [(channel id, bits it needs there, what uses it)]."""
+        with self._lock:
+            g = self.guilds.get(guild)
+            if g is None:
+                return [], []
+            owner = self.user.get("id") and g.get("owner") == self.user.get("id")
+            base = -1 if owner or self._base(g, guild) & ADMIN else self._base(g, guild)
+            missing = [need for need in NEEDS if not base & need[0]]
+            blocked, seen = [], set()
+            for channel, bits, what in uses:
+                c = g["channels"].get(channel)
+                if not c:
+                    continue
+                allowed = self._allowed(g, guild, c)
+                for bit, name, why in NEEDS:
+                    if bits & bit and base & bit and not allowed & bit and (channel, bit) not in seen:
+                        seen.add((channel, bit))
+                        blocked.append((c.get("name", "?"), bit, name, why, what))
+            return missing, blocked
+
+    def reload(self, guild):
+        """(In the background) ask Discord again for the server's roles, channels and the bot's own roles (Check again, 224)."""
+        roles, channels, me = self.rest.server(guild, self.user.get("id"))
+        with self._lock:
+            g = self.guilds.get(guild)
+            if g is None:
+                return
+            g["roles"] = {r["id"]: r for r in roles}
+            threads = {cid: c for cid, c in g["channels"].items() if c.get("type") in (10, 11, 12)}
+            g["channels"] = {**threads, **{c["id"]: c for c in channels}}
+            g["mine"] = list(me.get("roles", []))
 
     def may(self, guild, channel, bits):
         with self._lock:

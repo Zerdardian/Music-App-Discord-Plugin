@@ -29,3 +29,9 @@ What's new in the Discord bot plugin for Music Player, newest first.
   turned off are never in it, and never play). Locked to Twitch's Mods role, or another role you pick; owner and admins always.
 - An emoji picker for each role button: your server's own emojis (with their pictures; moving ones too), everyday emojis in
   groups, a search, or paste any other one.
+- It checks its own permissions: when it may not do something it needs, Settings › Plugins › Discord bot says what and what for,
+  with “Add it again” (Discord opens with the permissions it needs; it stays in your server with its settings) and “Check
+  again”. A channel whose own settings block it is named, with how to allow it there. After an update that needs a new
+  permission, it says so.
+- With Stream helper (1.19.0) on, its Discord pages are here: Live on Discord, Patch notes, Command list and Moderator log come
+  after Messages. They're still Stream helper's settings; turn the bot off and they're back in Stream helper.

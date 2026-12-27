@@ -13,6 +13,19 @@ from .outbox import KINDS
 from .plugin import STATUS
 
 TITLES = ["Discord bot", "Messages", "Commands", "Role buttons"]
+
+
+def titles(plugin):
+    """The pages now: with Stream helper's Discord pages (Live on Discord, Patch notes, Command list, Moderator log) after Messages
+    when it lends them (see its lent.py)."""
+    lent = plugin.link.helper_pages()
+    if lent is None:
+        return list(TITLES)
+    try:
+        theirs = [title for _key, title in lent.titles()]
+    except Exception:
+        return list(TITLES)
+    return TITLES[:2] + theirs + TITLES[2:]
 VIA = {"bot": "Bot", "webhook": "Webhook"}
 NO_ROLE = "(no button)"
 EVERYONE = "Everyone"
@@ -37,14 +50,21 @@ def note(page, text, top=0, width=WIDTH):
 
 
 class Pages:
-    def __init__(self, plugin, host):
+    def __init__(self, plugin, host, names=None):
         self.plugin, self.host, self.win = plugin, host, host.win
         self.colors = plugin.api.colors()
+        self.names = list(names or TITLES)
+        frame = {name: host.frames[n] for n, name in enumerate(self.names)}
         self.parts = []
-        self.parts.append(SetupPage(self, host.frames[0]))
-        self.parts.append(MessagesPage(self, host.frames[1]))
-        self.parts.append(CommandsPage(self, host.frames[2]))
-        self.parts.append(RolesPage(self, host.frames[3]))
+        self.parts.append(SetupPage(self, frame["Discord bot"]))
+        self.parts.append(MessagesPage(self, frame["Messages"]))
+        self.parts.append(CommandsPage(self, frame["Commands"]))
+        self.parts.append(RolesPage(self, frame["Role buttons"]))
+        self.lent = {}                  # title -> [key, frame, the page once made] of Stream helper's pages shown here
+        helper = plugin.link.helper_pages()
+        for key, title in (helper.titles() if helper is not None else []):
+            if title in frame:
+                self.lent[title] = [key, frame[title], None]
         plugin.listeners.append(self.refresh)
         self.refresh()
 
@@ -59,6 +79,23 @@ class Pages:
 
     def shown(self, index):
         self.refresh()
+        title = self.names[index] if 0 <= index < len(self.names) else ""
+        if title in self.lent:
+            self.show_lent(title)
+
+    def show_lent(self, title):
+        """One of Stream helper's pages: made the first time it's shown (by Stream helper, in our frame), then looked at again."""
+        helper, one = self.plugin.link.helper_pages(), self.lent[title]
+        if helper is None:
+            return
+        try:
+            if one[2] is None:
+                one[2] = helper.build(one[0], one[1])
+            helper.shown(one[2])
+        except Exception as exc:
+            import traceback
+            where = " < ".join(f"{f.name}:{f.lineno}" for f in reversed(traceback.extract_tb(exc.__traceback__)[-3:]))
+            self.plugin.api.log(f"Discord bot: Stream helper's page {title}: {exc!r} ({where})")
 
     def closed(self):
         if self.refresh in self.plugin.listeners:
@@ -72,6 +109,8 @@ class SetupPage:
         self.pages, self.plugin, c = pages, pages.plugin, pages.colors
         self.state = tk.Label(page, anchor="w", justify="left", wraplength=WIDTH, padx=10, pady=8, bg=c["PANEL"], fg=c["FG"])
         self.state.pack(fill="x", pady=(0, 6))
+        self.rights = tk.Frame(page, bg=c["PANEL"], highlightthickness=1, highlightbackground=ORANGE)    # 224: what it may not do
+        self._rights_now = None
 
         head(page, "1. MAKE A BOT ON DISCORD", 8)
         note(page, "Once: in the Discord Developer Portal, New Application (any name, such as “ZerdBot”), then Bot on the left. "
@@ -138,6 +177,52 @@ class SetupPage:
         self.server.configure(values=[name for _, name in guilds])
         self.server.set(dict(guilds).get(plugin.guild, "") if guilds else "")
         self.test.state(["!disabled"] if ready and plugin.guild else ["disabled"])
+        self._rights()
+
+    # ------------------------------------------------------------ 224: what it may not do
+    def _rights(self):
+        missing, blocked, new = self.plugin.permissions()
+        problem = self.plugin.commands.problem if self.plugin.bot is not None and self.plugin.bot.online else ""
+        now = (tuple(missing), tuple(blocked), new, problem)
+        if now == self._rights_now:
+            return
+        self._rights_now = now
+        box, c = self.rights, self.pages.colors
+        for child in box.winfo_children():
+            child.destroy()
+        if not (missing or blocked or problem):
+            box.pack_forget()
+            return
+        box.pack(fill="x", pady=(0, 8), after=self.state)
+        def say(text, fg=c["FG"], pady=0, **kw):
+            tk.Label(box, text=text, anchor="w", justify="left", wraplength=WIDTH - 20, bg=c["PANEL"], fg=fg,
+                     **kw).pack(fill="x", padx=10, pady=pady)
+        if missing:
+            say("Since this update the bot needs a new permission." if new else "The bot may not do everything it needs here.",
+                fg=ORANGE, font=("Segoe UI", 10, "bold"), pady=(8, 2))
+            for _bit, name, why in missing:
+                say(f"✕  {name}: {why}")
+            say("Add it again: Discord opens with the permissions it needs, and keeps it in your server with its settings. "
+                "Then press Check again.", fg=c["MUTED"], pady=(4, 0))
+        if blocked:
+            say("Blocked by a channel's own settings", fg=ORANGE, font=("Segoe UI", 10, "bold"), pady=(8, 2))
+            for channel, _bit, name, why, what in blocked:
+                say(f"✕  #{channel} ({what}): “{name}” is off for the bot there, {why}.")
+            say("Adding it again doesn't change those. On Discord: right-click the channel › Edit Channel › Permissions, add the bot "
+                "(or its role) and allow what's turned off.", fg=c["MUTED"], pady=(4, 0))
+        if problem:
+            say(f"✕  Slash commands: {problem}", pady=(8, 0))
+        row = tk.Frame(box, bg=c["PANEL"])
+        row.pack(fill="x", padx=10, pady=8)
+        if missing or problem:
+            ttk.Button(row, text="Add it again ↗", style="Accent.TButton", takefocus=0, command=self._invite).pack(side="left")
+        ttk.Button(row, text="Check again", takefocus=0, command=self._check_again).pack(side="left", padx=(6, 0))
+
+    def _check_again(self):
+        """Ask Discord for the server again (its roles and channels come in by the gateway), then show what's still missing."""
+        self.plugin.recheck()
+        self._rights_now = None
+        self.refresh()
 
     # ------------------------------------------------------------ buttons
     def _keep(self):

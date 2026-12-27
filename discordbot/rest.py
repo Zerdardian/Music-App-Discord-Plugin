@@ -121,6 +121,11 @@ class Rest:
         """Another message after the answer of an interaction."""
         return self.ask("POST", f"/webhooks/{application}/{token}", data, files, auth=False)
 
+    def server(self, guild, user):
+        """(its roles, its channels, this member) of a server: to look again at what the bot may do (224)."""
+        return (self.ask("GET", f"/guilds/{guild}/roles"), self.ask("GET", f"/guilds/{guild}/channels"),
+                self.ask("GET", f"/guilds/{guild}/members/{user}"))
+
     def give_role(self, guild, user, role):
         return self.ask("PUT", f"/guilds/{guild}/members/{user}/roles/{role}")
 

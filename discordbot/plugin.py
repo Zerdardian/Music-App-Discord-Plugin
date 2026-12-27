@@ -28,7 +28,7 @@ TOKEN_FILE = "discord_bot_token.bin"
 STATUS = {"song": "Streaming while live, else Listening to the song", "live": "Only Streaming, while live", "off": "Nothing"}
 DEFAULTS = {"guild": "", "status": "song", "messages": {}, "fallback": True, "live": {},
             "commands": {}, "only_in": "", "private": False, "limits": [dict(LIMIT)], "twitch_roles": {"subs": "", "vips": "", "mods": ""}, "actions_role": "",
-            "role_buttons": {}}
+            "role_buttons": {}, "asked": 0}
 POLL = 200                      # ms between handing over what came from Discord
 PRESENCE = 15                   # seconds between looking at what the status should say
 
@@ -143,6 +143,51 @@ class Plugin:
         server = dict(guilds).get(self.guild, "?")
         return "ok", f"Connected as {name} in {server} · answers while the player runs"
 
+    def uses(self):
+        """The channels it posts in, with what it needs there: [(channel id, bits, what)] (for bot.check)."""
+        from .bot import ATTACH, EMBED, EVERYONE, HISTORY, IN_THREADS, SEND, THREADS, VIEW
+        from .outbox import KINDS
+        out = []
+        for kind, title, _via in KINDS:
+            now = self.outbox._settings(kind)
+            if now["via"] == "bot" and now["channel"]:
+                bits = VIEW | SEND | EMBED | ATTACH | HISTORY
+                if kind == "live" and {**LIVE, **self.settings["live"]}.get("role"):
+                    bits |= EVERYONE
+                if self.bot is not None and self.bot.is_forum(now["channel"]):
+                    bits |= THREADS | IN_THREADS
+                out.append((now["channel"], bits, title.split(" ", 1)[-1]))
+        buttons = self.settings["role_buttons"].get("channel")
+        if buttons:
+            out.append((buttons, VIEW | SEND | EMBED | HISTORY, "Role buttons"))
+        return out
+
+    def permissions(self):
+        """224: (missing in the server, blocked in channels, new since an update?) for the Discord bot page; nothing when it isn't
+        connected to a server. When nothing is missing, what it asks for now is remembered (so a later update that asks more can say so)."""
+        from .bot import ASKED
+        bot = self.bot
+        if bot is None or not bot.online or not self.guild:
+            return [], [], False
+        missing, blocked = bot.check(self.guild, self.uses())
+        asked = int(self.settings.get("asked") or 0)
+        if not missing and asked != ASKED:
+            self.change(asked=ASKED)
+        new = bool(asked) and any(bit & ~asked for bit, _n, _w in missing)
+        return missing, blocked, new
+
+    def recheck(self):
+        """Check again (224): the server anew from Discord, and the slash commands put there again."""
+        bot = self.bot
+        if bot is None or not bot.online or not self.guild:
+            return
+        def done(_answer, error):
+            if error:
+                self.api.log(f"Discord bot: checking again: {error}")
+            self.commands.changed()
+            self._changed()
+        self.api.run_in_background(lambda: bot.reload(self.guild), done)
+
     def _changed(self):
         for listener in list(self.listeners):
             try:
@@ -150,10 +195,29 @@ class Plugin:
             except Exception as exc:
                 self.api.log(f"a listener failed: {exc!r}")
 
+    # ------------------------------------------------------------ its pages in Settings
+    def pages_now(self):
+        """Put its pages in Settings again when they change (Stream helper lends its Discord pages, or stops)."""
+        from .page import Pages, titles
+        names = titles(self)
+        if names != getattr(self, "_names", None):
+            self._names = names
+            self.api.add_settings(names, lambda host, names=names: Pages(self, host, names))
+
+    def open_page(self, key):
+        """Open Settings on one of Stream helper's pages here (key of its lent.py: live, patch, list, modlog)."""
+        helper = self.link.helper_pages()
+        title = next((t for k, t in (helper.titles() if helper is not None else []) if k == key), "")
+        names = getattr(self, "_names", [])
+        self.api.open_settings(names.index(title) if title in names else 0)
+
     # ------------------------------------------------------------ every moment
     def tick(self):
         if self._closed:
             return
+        if time.monotonic() >= getattr(self, "_pages_at", 0):
+            self._pages_at = time.monotonic() + 3
+            self.pages_now()
         if self.bot is not None:
             self.bot.poll()
             self.commands.tick()
@@ -230,8 +294,8 @@ def activate(api):
     global _plugin
     _plugin = Plugin(api)
     api.add_secret(TOKEN_FILE, "Discord bot token", lambda: api.open_settings())
-    from .page import Pages, TITLES
-    api.add_settings(TITLES, lambda host: Pages(_plugin, host))
+    _plugin.pages_now()
+    api.share("open_page", _plugin.open_page)
     api.on("song_started", _plugin.song_started)
     api.share("bot", _plugin.outbox)
     _plugin.connect()
